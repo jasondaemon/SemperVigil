@@ -81,7 +81,7 @@ python -m sempervigil.event_review render data/events-review/input.json \
 HTML names additionally include the renderer output hash. Installation is atomic
 and refuses conflicting existing content. Files are created mode 0600 and packet
 directories mode 0700. Keep the trusted output directory local; do not point it
-at Hugo inputs, public static roots, shared untrusted paths, or synced public folders.
+at publication inputs, public static roots, shared untrusted paths, or synced public folders.
 
 Generated artifacts include full bounded source text. They are intentionally not
 committed. The tracked code, templates, tests, and documentation reproduce them.
@@ -131,5 +131,5 @@ Review these examples before replacing automated report behavior. Next runtime
 release should integrate private proposals with existing job admission and narrow
 draft persistence, still separate from public output. Actual bounded model
 evaluation, trusted scope/reference establishment, semantic validation, and the
-seven-day pilot remain open. No inference concurrency, Hugo behavior, daily JSON,
+seven-day pilot remain open. No inference concurrency, publisher behavior, daily JSON,
 or public presentation changes are part of this review release.

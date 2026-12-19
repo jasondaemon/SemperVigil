@@ -113,8 +113,8 @@ Has no database access and no awareness of internal jobs or state.
 ### Internal Control Plane
 
 #### web (Static Site)
-Serves Hugo-generated static content.
-Reads files from an internal NFS share populated by the Hugo builder.
+Serves static content from the release activated by the direct publisher.
+Reads the active release and shared artifacts from the site volume.
 Has no database access and executes no jobs.
 
 #### Admin
@@ -393,12 +393,12 @@ Overrides let us tune discovery + content extraction for problematic sources wit
 ### 6.4 Daily Brief (Topic-First)
 Daily Briefs are generated from **today’s accepted articles** and clustered into topics.
 The brief is synthesized from topics (not raw per-article summaries) and grouped by
-NIST 800-53 families. Output is published to Hugo / nginx as:
+NIST 800-53 families. The publisher serves the following outputs through nginx:
 - daily brief content pages under `content/daily-briefs/YYYY-MM-DD.md`
 - homepage feed data exposed at `/feed/index.json` and `/feed/days/YYYY-MM-DD.json`
-- historical feed JSON stored outside the Hugo release tree under `SV_FEED_ARCHIVE_DIR`
+- historical feed JSON stored outside individual static releases under `SV_FEED_ARCHIVE_DIR`
   (production: `/site/shared/feed`) so unchanged day files are reused instead of copied
-  into every atomic Hugo release
+  into every static release
 
 Pipeline stages (via Admin > AI Config) are the **only** control plane for prompts:
 - `daily_brief_cluster_topics`

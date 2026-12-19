@@ -1,5 +1,7 @@
 # Independent review request: bounded autonomous v2
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 Review the immutable candidate commit against deployed base `6065f8cd9787737d0619bab21022c8bfba9d12c9`. Candidate source is not deployed or enabled. This request is not an approval receipt. The author has run deterministic tests but has not obtained a distinct independent review. The task handoff includes exact commit, patch SHA256 and test artifacts.
 
 Problem: deployed v2 could generate scoped reports and import a separately reviewed manual derivative, but had no bounded normal autonomous admission/publication lifecycle. Its submission path hardcoded pilot/cohort off while automatic publication required legacy pilot authority. Candidate introduces a distinct default-off expiring v2 policy using existing generic cohort capacity controls and native separated publication roles. Existing legacy pilot code/contract bytes are unchanged.

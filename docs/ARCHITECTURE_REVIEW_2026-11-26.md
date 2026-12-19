@@ -1,5 +1,7 @@
 # SemperVigil architecture review
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 ## Decision
 
 Evolve SemperVigil into a PostgreSQL-backed modular application with four

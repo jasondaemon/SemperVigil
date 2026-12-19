@@ -1,5 +1,7 @@
 # Events publication handoff: remaining integration
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 September 19 deployment update: builder-owned export, output-bound activation,
 restricted credentials/schema and a two-revision operator-reviewed pilot are now
 live. See `EVENT_RELEASE_COORDINATION.md` and the latest verification entry. The

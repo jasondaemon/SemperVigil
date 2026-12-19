@@ -69,8 +69,8 @@ goal, not the definition of success.
   and the supported API-driven atomic publish process.
 - Keep CVEs in the daily feed with NVD links; do not recreate CVE detail pages.
 - Introduce Events through small, reversible releases rather than a rewrite.
-- Keep application behavior in this repository, presentation in sempervigil-hugo,
-  and deployment values in k8s-platform. Persist versioned AI configuration through
+- Keep application behavior in this repository, presentation with the direct publisher,
+  and live deployment values in the platform repository. Persist versioned AI configuration through
   the supported admin/API workflow without committing credentials.
 - Historical database migration incidents are outside this plan.
 - Treat daily JSON downloads as a downstream API: preserve paths, fields, types,
@@ -78,7 +78,7 @@ goal, not the definition of success.
   and database selection completeness before changing exports.
 - Preserve site availability and prior validated outputs during each rollout.
   Record build-time/resource baselines and verify unchanged history remains out
-  of Hugo's loaded data path. Never trade correctness for a faster build.
+  of the publisher’s loaded data path. Never trade correctness for a faster build.
 
 Initial implementation and verification procedures:
 [STABILIZATION_VERIFICATION.md](STABILIZATION_VERIFICATION.md).
@@ -316,7 +316,7 @@ Scope: validated pilot events, then gradual expansion.
   dated timeline, impact/response panels, explicit known/claimed/unknown states,
   compact citation markers and a complete source list. Long evidence remains
   accessible without dominating the default reading view.
-- Generate only changed event inputs. Keep historical feed JSON out of Hugo's
+- Generate only changed event inputs. Keep historical feed JSON out of the publisher’s
   loaded data path. Retain API-driven builds and atomic release activation.
 - Validate output before activation. An invalid event export must retain its last
   validated version; monitor and surface the failure to the administrator.
@@ -399,32 +399,14 @@ cost, without substituting page count or text length for quality.
 
 ## Frontend and static-publishing evolution
 
-Hugo remains the preferred public presentation layer while the site is mostly
-read-only, cacheable and published as an atomic static release. Do not replace it
-with a database-backed application merely to obtain richer Event components.
+The direct publisher generates indexable static releases. Keep qualified Event
+revisions, daily feeds, update archives, search and metrics as versioned public
+contracts. The publisher consumes approved artifacts. Validation, authorization
+and revision history are owned by the application.
 
-Prepare for a future renderer change without committing to one now:
-
-- Treat qualified Event revisions, daily feeds, Event-update archives, search
-  shards and metrics as versioned renderer-neutral public contracts.
-- Keep validation, publication authority and immutable revision history outside
-  Hugo. A renderer may consume authorized artifacts but cannot approve them.
-- Progressively remove historical data from Hugo's loaded data graph. Routine
-  article ingestion should eventually update retained JSON artifacts without a
-  full site build; Event publication can continue producing indexable static HTML.
-- Preserve canonical URLs, structured metadata, correction history and atomic
-  activation independently of the selected renderer.
-- Reconcile the live Events list layout into the `sempervigil-hugo` repository
-  before redesign work; production-only layout files are not an acceptable source
-  of truth.
-
-Reassess Hugo only when measured operation shows a sustained constraint, such as
-p95 builds above two minutes, valid builds approaching the worker memory safety
-limit, required publication latency measured in minutes, a very large generated
-page corpus, or reader features that genuinely require server-side state. If a
-replacement is warranted, evaluate a static-first component renderer such as
-Astro against the same contracts and atomic release process. A framework change
-alone does not solve unnecessary full-history rebuilds.
+Preserve canonical URLs, structured metadata, corrections and atomic activation.
+Share retained daily history across releases. Measure pipeline latency and
+resource use before changing rendering or data inputs.
 
 ## Stage 6: Monetization readiness
 
@@ -448,7 +430,7 @@ https://support.google.com/publisherpolicies/answer/11190248?hl=en
 - One reviewable stage/change per release, with relevant tests and documentation.
 - Keep feature switches separate for extraction, report generation, and publication.
 - Render and compare affected manifests; deploy only changed components.
-- Run public build verification through the platform API, never direct Hugo.
+- Request the normal publication job through the platform API and verify served output.
 - Do not automatically reprocess all history when a prompt/model version changes.
   Use explicitly bounded admission and prioritize current affected events.
 - Pause new Events work for unsupported claims, fixture regressions, resource

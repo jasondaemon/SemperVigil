@@ -1,5 +1,7 @@
 # Events release activation guard
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 Status: deployed and enabled with builder `bfa9986`. The user
 explicitly approved this narrowly scoped activation-path change on September 19,
 2026. It does not authorize arbitrary build changes or autonomous publication.

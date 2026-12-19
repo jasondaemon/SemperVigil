@@ -200,7 +200,7 @@ safe withdrawn state. Today `publish.write_events_authorized_snapshot` raises
 `event_export_withheld` for a held managed event; a stale event can therefore
 hold a shared site build. Correction/withdrawal handling must be demonstrated
 before enabling unattended narrative updates. Never bypass the activation guard
-or redesign Hugo to conceal this issue.
+or redesign the publisher to conceal this issue.
 
 ## One bounded experiment, then a decision
 

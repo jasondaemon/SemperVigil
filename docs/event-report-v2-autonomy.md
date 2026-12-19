@@ -1,5 +1,7 @@
 # Bounded autonomous v2 candidate
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 This source candidate is not deployed. Runtime stays 6065f8c and all v2 generation/scope controls remain off. No paid evaluation is performed by this implementation or its tests. The existing Microsoft/Astrana legacy pilot policy and contract module bytes are unchanged.
 
 The normal scheduler calls the isolated v2 tick after the legacy tick. A default-off autonomous gate, explicit event scope, a fresh v2 cohort ID/token cap, an immutable generation pin and an expiring policy are required. Scope cannot overlap the configured legacy pilot, and its cohort ID cannot be reused. Existing event-source-report job queue, two-phase writer/reviewer, immutable source/call/projection lineage, approval admission role, promotion role, export and activation remain the authorities. No new database privileges, migration or endpoint is introduced.

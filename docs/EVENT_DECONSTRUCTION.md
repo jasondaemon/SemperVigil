@@ -91,7 +91,7 @@ Run `.cache/mcp-venv/bin/python -m pytest -q tests/offline/test_event_deconstruc
 from the repository. Tests include real worker dispatch with mocked inference,
 job-owned artifact reading, publication isolation, disabled admission, exact
 citations, unsafe markup, malformed output, stale anchors and context bounds.
-This does not invoke Hugo, a live model, or production DB.
+This does not invoke the publisher, a live model, or production DB.
 
 `private_deconstruction_disabled`: verify the separate enablement on admin and
 worker. `private_review_prompt_mismatch` or `private_review_profile_budget`:

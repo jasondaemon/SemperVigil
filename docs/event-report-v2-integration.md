@@ -1,5 +1,7 @@
 # Scoped analyst report successor
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 ## Current operational status — October 6, 2026
 
 This section supersedes operational-status statements in the chronological history below; those statements are retained as history. Deployed runtime remains **6065f8cd9787737d0619bab21022c8bfba9d12c9**, Hugo **6d1f91ff17955b21a2ba97dd506fa119caab5e2b**, the report's first guarded activation **20261006042206** (ordinary scheduled builds may advance the site release ID without changing the report revision), image/platform reconciliation **f0a9954590a0e89ef152b3642b6cdb847c7cedf3**. Hugo's exact deployed commit is preserved on remote branch `codex/event-presentation-release-20261006`. Independently reviewed Zammad revision **cfb2dc5dc5c23d6376edea7d0912e5128e4b06f89dd3226c5228f26aee51956b** is live: 12 items, 39 citations, four full sources, no ATT&CK mappings. Report content hash **6c9d4a244c4a57eb0d3928fb097daa31ba7a6a543075aa3f60ff1603d1e465fc**, independent receipt **a9bd527091888d4fed5c4f2ce82716861115359917241142af3abf9294b9145d**. Reporting is frozen through October 2; current patch safety and underlying logs are not independently verified. The original automated review applies only to original content. Actual independent review rejected unsupported P113 and ambiguous P115, and approved the exact 12-item derivative after their removal and P110's prose-preserving split.

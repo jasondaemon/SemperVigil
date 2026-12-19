@@ -1,5 +1,7 @@
 # Private revision receipts
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 Status: deployed to admin/LLM as `78a0739`; end-to-end receipt pilot verified.
 Existing opt-in private
 review guards remain the configuration boundary. No new queue, model profile,

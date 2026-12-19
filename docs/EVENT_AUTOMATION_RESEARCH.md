@@ -112,6 +112,6 @@ contradictions before the article is linked as an update. Different incidents
 at the same organization remain separate.
 
 Release verification must cover candidate admission, publisher diversity,
-confirmed-draft enrollment, evidence jobs, guarded publication, ordinary Hugo
+confirmed-draft enrollment, evidence jobs, guarded publication, ordinary publication
 builds and public daily JSON. Held fact-curation and composition audits remain
 holds; do not override them to increase event count.

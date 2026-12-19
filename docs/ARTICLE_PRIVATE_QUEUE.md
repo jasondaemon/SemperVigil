@@ -251,7 +251,7 @@ behavior. Run:
 
 Before deployment: exercise admission/claim/result against disposable PostgreSQL;
 compare rendered manifests with live admin/worker; preserve unrelated platform
-edits; drain the existing LLM lane before replacing its worker. No Hugo invocation
+edits; drain the existing LLM lane before replacing its worker. No publisher invocation
 or builder/web rollout is required. Then submit the frozen cohort, compare with
 `article-quality-comparison.html`, check baseline rows unchanged and report actual
 attempts and quality before any rollout to ordinary enrichment.

@@ -1,5 +1,7 @@
 # Bounded whole-source report readiness
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 Source comparisons use the actual published bundle. Source-report publications
 retain their immutable run snapshot even when publication used a qualified held
 derivative. Legacy publications have a known baseline only if every recorded

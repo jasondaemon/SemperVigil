@@ -36,7 +36,7 @@ The scheduler uses the restricted admission credential to record a versioned
 policy decision, its evidence receipt, and the existing `event_promote_reviewed`
 job in one source-locked transaction. It cannot advance the public pointer with
 that credential. The promotion worker and guarded builder remain unchanged.
-No direct Hugo invocation or per-tick build is introduced. Successful promotion
+No direct publisher invocation or per-tick build is introduced. Successful promotion
 marks the normal build process dirty. Both review and promotion tasks are visible
 in the existing admin Jobs dashboard, including their results and receipts.
 Scheduler hold/deferred reasons are in `event_automation_tick` logs.

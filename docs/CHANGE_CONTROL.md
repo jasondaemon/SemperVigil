@@ -1,5 +1,7 @@
 # Change Control Log
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 ## 2026-10-05: scoped whole-source analyst report published
 
 - Runtime `873426c` is deployed to orchestrator, hosted worker, promotion-capable

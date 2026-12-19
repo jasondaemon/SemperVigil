@@ -75,7 +75,7 @@ The system must preserve traceability:
 ## Containers & Separation of Concerns
 Target architecture uses multiple containers:
 1) publisher / site (static site host)
-2) build (e.g., Hugo builder)
+2) build (the configured publication worker)
 3) ingest/processing service (scraping + enrichment + internal UI)
 
 Codex should NOT collapse these into one container unless explicitly requested.

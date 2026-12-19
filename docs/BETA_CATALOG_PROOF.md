@@ -1,5 +1,7 @@
 # Private beta catalog proof
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 The retained Builder overlay is disabled by default. With
 `SV_BETA_PRIVATE_PROOF=1` for an ordinary Event-enabled publication, the
 existing activation loop supplies the already-validated packet bytes and

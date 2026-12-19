@@ -17,7 +17,7 @@
 2) CVEs are stored with CVSS v3.1/v4 and signals (products, vendors, CPEs).
 3) CVE/product links are created.
 4) Events are correlated from CVEs/products (deterministic).
-5) Publish events markdown + `events.json` for Hugo/static usage.
+5) Prepare Event projections for the configured publisher. Production uses the direct publisher.
 
 ---
 
@@ -26,7 +26,6 @@
 Scriptable check:
 
 ```bash
-docker compose up -d --build
-docker compose exec build_worker sh -lc 'ls -la /site/data/feed/index.json'
-curl -I http://localhost:${SV_WEB_PORT:-8080}/
+curl -fsS "$PUBLIC_SITE_URL/feed/index.json" > /dev/null
+curl -fsS "$PUBLIC_SITE_URL/" > /dev/null
 ```

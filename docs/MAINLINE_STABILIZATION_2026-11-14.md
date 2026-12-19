@@ -1,5 +1,7 @@
 # Mainline stabilization, November 14, 2026
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 ## Scope
 
 Hold new Event enrichment feature work. Preserve the existing production Event

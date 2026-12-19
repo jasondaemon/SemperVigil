@@ -62,7 +62,7 @@ withdraw and rebuild it rather than mutating history.
 
 ## Operational constraints
 
-The hosted queue remains serial. No Hugo behavior, build command, public feed JSON,
+The hosted queue remains serial. No publisher behavior, build command, public feed JSON,
 article summary, source content, local model, or publication authority changes.
 The role output is compact relative to the existing 48 KB curation input guard and
 2,400-token completion allowance.

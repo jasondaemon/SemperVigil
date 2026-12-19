@@ -1,6 +1,6 @@
 # Read-only publication checks
 
-Run after a deployment or API-requested build. This tool never invokes Hugo,
+Run after a deployment or API-requested build. This tool does not run the publisher,
 queues work, imports application startup, connects to the database, or writes
 production files. It uses Python's standard library and `curl` with normal TLS
 verification; no additional Python package or runtime deployment is required.
@@ -11,7 +11,7 @@ python3 tools/check-publication.py --base-url https://YOUR-PUBLIC-HOST \
 ```
 
 The command prints a JSON report and exits 0 only when all checks pass. Keep
-evidence outside Hugo input directories. It is an operator-run release check,
+evidence outside publication input directories. It is an operator-run release check,
 not a scheduled monitor or an automatic rollback mechanism.
 
 ## Coverage
@@ -56,7 +56,7 @@ database integration coverage is a separate gate, not implied by this command.
 
 ## Browser acceptance checklist
 
-Run against the published release, without building Hugo or changing production
+Run against the published release, without starting a build or changing production
 data. Record the observed date, query, and outcome rather than just HTTP status.
 
 1. Open the homepage and confirm News is selected and article cards render.

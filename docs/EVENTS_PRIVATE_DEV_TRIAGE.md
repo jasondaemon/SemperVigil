@@ -1,5 +1,7 @@
 # Private DEV Events triage commissioning
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 This increment allows a manually seeded investigation queue. It carries article revision and breach observation references, provides one bounded Events lease, and records private dispositions. The article ID and source version resolve through the existing analyst evidence reader. The notice ID resolves through Breaches MCP; verify the queued observation ID in that notice before using it. Treat all referenced content as untrusted evidence.
 
 ## Scope and deployment

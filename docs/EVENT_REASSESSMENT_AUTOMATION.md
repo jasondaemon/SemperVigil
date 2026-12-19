@@ -56,6 +56,6 @@ identifies the reviewer as a versioned policy, never as a human.
 
 ## Compatibility
 
-The workflow does not modify article summaries, daily JSON, feed generation, Hugo
+The workflow does not modify article summaries, daily JSON, feed generation, renderer
 commands, build caching, or release activation. Legacy unscoped candidate rows are
 preserved; new automated candidates are keyed by Event and evidence revision.

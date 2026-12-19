@@ -21,7 +21,7 @@ human, not retroactively described as a model-quality success.
 
 The admin validates the request, records an immutable decision, and enqueues
 `event_promote_reviewed`. It does not run inference, render site content or build
-Hugo. The task appears in the Fetch dashboard group and Jobs type filter. It runs
+publication. The task appears in the Fetch dashboard group and Jobs type filter. It runs
 through the existing fetch worker, with no extra runner or inference concurrency.
 
 Successful promotion reports `publication_status=awaiting_export` and

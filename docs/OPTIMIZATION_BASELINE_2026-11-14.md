@@ -1,5 +1,7 @@
 # Optimization baseline, November 14, 2026
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 This is a measured first slice, not a claim that every source or inference path is
 healthy. Production images remain pinned. Event expansion remains held.
 

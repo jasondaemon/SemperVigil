@@ -37,11 +37,11 @@ const flow = [
   {
     id: 'project',
     title: 'Project the edition',
-    main: 'Stored article and CVE data → daily JSON and current projections → Hugo release',
+    main: 'Stored article and CVE data → daily JSON and current projections → validated static release',
     decision: 'Apply source and suppression checks. Include effective metadata tags only when their stored receipt matches current pins. Reader eligibility also requires a nonempty summary. CVE eligibility is separate.',
-    store: 'PostgreSQL remains authoritative. The derived archive keeps day JSON files and a manifest that identifies changed inputs. Hugo creates a complete release on the site-public volume.',
+    store: 'PostgreSQL remains authoritative. The derived archive keeps day JSON files and a manifest that identifies changed inputs. The direct publisher stages a release on the site-public volume before activation.',
     failure: 'Failed rendering or release validation is recorded on the build job. A successful build does not establish cross-node visibility of the promoted release.',
-    calls: 'No model call in feed serialization or Hugo rendering.',
+    calls: 'No model call in feed serialization or static rendering.',
     source: 'builder.py',
   },
   {

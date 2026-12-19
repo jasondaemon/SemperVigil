@@ -44,5 +44,5 @@ Current implementation:
 
 ## Non‑negotiables
 - No changes to build pipeline or docker-compose mounts.
-- No unsupported Hugo flags.
+- Use the supported publication entry point.
 - No new ingestion logic beyond publishing the indexes/maps.

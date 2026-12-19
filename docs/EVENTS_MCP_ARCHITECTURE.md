@@ -130,7 +130,7 @@ references need independently established provenance before integration.
   operations and validation policies. Human approval alone is not the eventual
   automation design; unattended acceptance still requires explicit quality gates.
 - Failed retrieval/generation/validation retains the last validated public report.
-  No changes to daily JSON contracts, history retention, Hugo inputs, build
+  No changes to daily JSON contracts, history retention, publication inputs, build
   commands, or atomic publication are introduced by this adapter.
 
 ## Delivery and acceptance

@@ -40,8 +40,7 @@ Optional Grafana assets are versioned in `ops/grafana/` so operators can import 
 - A convenience embedded PostgreSQL mode may exist for dev/lab use, but it must not be the production default.
 - Orchestration is centralized in `sempervigil-orchestrator`.
 - Stage execution is performed by lightweight runners that claim control-plane launch jobs and execute bounded worker passes.
-- The build pipeline must remain:
-  - `ingest -> publish -> hugo build -> web serve`
+- Production publication runs through the direct publisher. The orchestrator admits a build job, the publisher activates the validated output, and nginx serves it. See [the publication pipeline](BUILD_PIPELINE.md).
 - The filesystem contracts must remain:
   - `/data`
   - `/site-src`

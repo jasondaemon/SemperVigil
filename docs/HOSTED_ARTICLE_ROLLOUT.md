@@ -1,5 +1,7 @@
 # Hosted Article Analysis and Regulatory Edition
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 ## Scope
 
 `SV_ARTICLE_INFERENCE_BACKEND=hosted` selects a two-pass production article path

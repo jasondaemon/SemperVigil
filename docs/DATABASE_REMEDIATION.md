@@ -3,7 +3,7 @@
 ## September 29, 2026: first guarded release
 
 This release does not change news acquisition, inference, concurrency, daily JSON
-fields, Event qualification, Hugo commands, or release activation.
+fields, Event qualification, publisher commands, or release activation.
 
 - Published legacy composition upgrades retain a durable hold in settings, keyed
   by public revision, composition/audit job material and policy. Unchanged holds

@@ -1,5 +1,7 @@
 # Change Control Log
 
+> **Historical record.** Renderer and deployment references describe the recorded work. See [the current publication pipeline](BUILD_PIPELINE.md) for operating instructions.
+
 All structural changes (schema/query/pipeline/job types/routing/build) must be recorded here.
 
 ## Entry Template

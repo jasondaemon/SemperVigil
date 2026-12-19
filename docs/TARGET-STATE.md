@@ -9,7 +9,7 @@ SemperVigil is a public, technically oriented security news and vulnerability in
 - **Security Events**: evolving dossiers for impactful, multi-source incidents and campaigns
 - **Search News**: investigation console across Events, Daily Summaries, Articles, CVEs, Products
 
-The system ingests Articles + CVEs into a DB, correlates and enriches them, then publishes a **Hugo static site** using generated Markdown + JSON indexes.
+The system ingests Articles + CVEs into a DB, correlates and enriches them, then publishes a **static site** using the direct publisher and versioned JSON artifacts.
 
 ---
 
@@ -126,7 +126,7 @@ MVP (client-side search):
 
 Phase 2 (service-backed):
 - Add Typesense/Meilisearch (or DB-backed read API) for scalable facets.
-- Keep Hugo pages canonical; search service only returns IDs/URLs.
+- Keep published pages canonical; search service only returns IDs/URLs.
 
 ---
 
@@ -197,7 +197,7 @@ MVP deterministic clustering:
 
 ---
 
-## Publishing Pipeline Targets (Hugo)
+## Publishing pipeline targets
 
 ### Generated content (Markdown)
 - `/site/content/posts/*.md` — articles (optional to publish all; can publish only “selected” later)
@@ -242,7 +242,7 @@ Index payload design:
 
 ### Required admin observability
 - Job logs and statuses visible in UI (queue → running → succeeded/failed)
-- Build site job shows hugo output tail
+- Build site job shows the publisher output tail
 - LLM test UI:
   - test provider/model with a prompt
   - show latency and output excerpt
@@ -293,7 +293,7 @@ Index payload design:
 - Produce JSON indexes: articles/events/cves/daily
 
 ### Phase C: Public UX (front page + search)
-- Hugo templates consume indexes and render:
+- The direct publisher consumes the projections and renders:
   - front page feed rules
   - events index
   - daily index

@@ -1,5 +1,7 @@
 # Builder-owned Events publication
 
+> **Historical or compatibility notes.** The recorded workflow uses an earlier renderer. For current production builds and activation, see [Build and publication](BUILD_PIPELINE.md).
+
 The qualified Events runtime is deployed: ingest `e091471`, orchestrator `7fd1010`,
 builder `bfa9986`, platform `7bcfd87`. Two controlled Vercel pilot revisions passed
 API publication and public HTML/JSON checks. Bounded automatic qualification for

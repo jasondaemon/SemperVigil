@@ -3,7 +3,7 @@
 Event narrative composition is a private, review-gated step between an accepted
 Event ledger revision and any future publication workflow. It does not write the
 legacy `events` tables, alter article summaries, generate feed JSON, mark a build
-dirty, invoke Hugo, or authorize publication.
+dirty, invoke the publisher, or authorize publication.
 
 ## Admission and execution
 

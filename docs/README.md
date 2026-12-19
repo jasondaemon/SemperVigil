@@ -69,7 +69,7 @@ SemperVigil is composed of three primary layers:
    - Inference scoring and evidence capture
 
 3. **Publishing**
-   - Hugo-based static site
+   - Direct static publisher and nginx in production
    - Daily article listings
    - Event-centric and CVE-centric pages
 
@@ -86,7 +86,7 @@ Optional observability assets:
 ## Documentation Map
 
 **Build + serve pipeline (must not change):**
-See `docs/BUILD_PIPELINE.md` for the stable, enforced Hugo build + web serve flow, mounts, and verification steps.
+See `docs/BUILD_PIPELINE.md` for the current direct publication flow, mount roles, and verification steps.
 
 If you are reading this repo for the first time:
 
@@ -266,11 +266,11 @@ curl -v http://<host>:8001/ui/
 ```
 
 Outputs are written to:
-- Hugo source PVC: `${SV_SITE_SRC_DIR}` (content, layouts, themes, static)
+- Source-side inputs where configured: `${SV_SITE_SRC_DIR}`
 - Article lists (JSON): `${SV_SITE_SRC_DIR}/data/articles/`
 - JSON index (if enabled): `${SV_SITE_SRC_DIR}/static/sempervigil/index.json`
 - Site output PVC: `${SV_SITE_PUBLIC_DIR}` (nginx serves this)
-- Logs PVC: `/log` (admin/worker/hugo build logs)
+- Logs PVC: `/log` (admin, worker, and publisher logs)
 
 ---
 
@@ -291,20 +291,12 @@ docker compose run --rm worker_fetch \
 
 ---
 
-### 5) Build the site output
+### 5) Publish the site
 
-The ingest run enqueues a `build_site` job automatically when new articles are accepted.
-
-```bash
-docker compose --profile build run --rm --no-deps builder --once
-```
-
-If no build job is queued, you can enqueue one manually:
-
-```bash
-docker compose run --rm worker_fetch \
-  sempervigil jobs enqueue build_site
-```
+The orchestrator admits a `build_site` job when eligible output is dirty. Start
+the build worker with the publisher configured for the environment. Request a
+manual build through Admin or the authenticated build request endpoint.
+See [Build and publication](BUILD_PIPELINE.md).
 
 ---
 
@@ -361,13 +353,11 @@ Set `NVD_API_KEY` in your environment for higher rate limits.
 
 ---
 
-### Build the Site (One-Shot)
+### Publish the Site
 
-```bash
-docker compose --profile build run --rm builder
-```
-
-After build, verify: `${SV_SITE_PUBLIC_DIR}/index.html`
+Request a build through the Admin build control or the authenticated
+`POST /admin/api/build/request` endpoint. Review the job result, then verify
+the served homepage and feeds. See [Build and publication](BUILD_PIPELINE.md).
 
 ---
 
@@ -383,8 +373,8 @@ curl -i http://127.0.0.1:8080/ | head
 
 SemperVigil expects a durable NFS layout:
 
-- `${SV_SITE_SRC_DIR}` (Hugo source)
-- `${SV_SITE_PUBLIC_DIR}` (Hugo output)
+- `${SV_SITE_SRC_DIR}` (source-side inputs where configured)
+- `${SV_SITE_PUBLIC_DIR}` (published site output)
 - `${SV_DATA_DIR}` (logs, state)
 
 SemperVigil will create needed directories without attempting `chown` unless running as root.
@@ -396,7 +386,7 @@ SemperVigil will create needed directories without attempting `chown` unless run
 - admin: FastAPI API for managing sources and enqueueing jobs (binds to `127.0.0.1:8001` by default)
 - worker_fetch: polls ingestion + fetch + publish jobs and enqueues `ingest_due_sources`
 - worker_llm: polls only LLM summarization jobs (rate-limited via leases)
-- builder: one-shot Hugo build container; run on demand (profile `build`)
+- build worker: executes queued `build_site` jobs through the configured publisher
 - web: public static site server (nginx serving `site/public`)
 
 All orchestration is DB-driven; containers do not shell out to Docker.

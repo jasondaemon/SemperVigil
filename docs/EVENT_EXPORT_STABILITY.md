@@ -4,10 +4,10 @@
 
 September 19: locally tested, not deployed. This changes only the existing event
 Markdown writer, not its publication selection, content, model calls, daily JSON,
-event index JSON, Hugo commands, concurrency, or public activation process.
+event index JSON, publisher commands, concurrency, or public activation process.
 
 Call-path inspection found the writer is invoked by `_publish_events` during CVE
-synchronization and explicit event rebuilds. It is not invoked by every Hugo build.
+synchronization and explicit event rebuilds. It is not invoked by every site build.
 Previously it removed every event Markdown file except `_index.md` before rendering
 the replacement set, then rewrote even byte-identical pages.
 
@@ -41,7 +41,7 @@ python3 -m pytest tests/offline/test_event_export_reuse.py -q
 ```
 
 This is not a transactional directory swap or a lock shared by all exporters and
-Hugo. A later write failure can leave some newly written source files beside old
+rendering. A later write failure can leave some newly written source files beside old
 ones, although stale pages are not pruned on that failure. Concurrent writers and
 publication-level snapshot/locking guarantees require separate work; the existing
 external atomic public-release process is unchanged. No production build-time

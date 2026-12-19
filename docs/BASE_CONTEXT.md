@@ -147,7 +147,7 @@ Responsibilities:
   - daily article listings
   - event-centric summaries
   - CVE updates
-- Hugo-based static site
+- Static site produced by the direct publisher
 - Theme-customizable (currently Blowfish-derived)
 - No runtime backend dependency required for readers
 
