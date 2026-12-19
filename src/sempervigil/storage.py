@@ -32,6 +32,8 @@ _QUEUE_NAME_BY_JOB_TYPE: dict[str, str] = {
     "source_acquire": "discovery",
     "test_source": "discovery",
     "cve_sync": "discovery",
+    "research_arxiv_discover": "discovery",
+    "research_arxiv_acquire": "discovery",
     "ingest_source": "fetch",
     "fetch_article_content": "fetch",
     "cve_enrich_kev": "fetch",
@@ -56,6 +58,7 @@ _QUEUE_NAME_BY_JOB_TYPE: dict[str, str] = {
     "event_review_private": "llm_local",
     "article_review_private": "llm_local",
     "article_applicability_private": "llm_local",
+    "article_metadata_publish": "llm_local",
     "event_ledger_compose": "openai",
     "event_source_report": "openai",
     "event_fact_curate": "openai",
@@ -67,7 +70,9 @@ _QUEUE_NAME_BY_JOB_TYPE: dict[str, str] = {
     "build_daily_brief": "openai",
     "write_article_markdown": "publish",
     "build_site": "build",
+    "generate_article_illustration": "illustrations",
     "smoke_test": "ops",
+    "breach_check": "fetch",
 }
 
 def registered_job_types() -> list[str]:
@@ -1175,7 +1180,7 @@ def get_setting(conn: Any, key: str, default: object) -> object:
         return default
 
 
-def set_setting(conn: Any, key: str, value: object) -> None:
+def set_setting(conn: Any, key: str, value: object, *, commit: bool = True) -> None:
     payload = json_dumps(value)
     now = utc_now_iso()
     conn.execute(
@@ -1186,7 +1191,8 @@ def set_setting(conn: Any, key: str, value: object) -> None:
         """,
         (key, payload, now),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def increment_setting_counter(conn: Any, key: str, delta: int = 1) -> int:
@@ -2443,6 +2449,7 @@ def mark_build_dirty(
     *,
     reason: str | None = None,
     metadata: dict[str, object] | None = None,
+    commit: bool = True,
 ) -> None:
     current = get_setting(conn, "build_site.state", {}) or {}
     if not isinstance(current, dict):
@@ -2466,7 +2473,7 @@ def mark_build_dirty(
             current_metadata = {}
         current_metadata.update(metadata)
         current["metadata"] = current_metadata
-    set_setting(conn, "build_site.state", current)
+    set_setting(conn, "build_site.state", current, commit=commit)
 
 
 def get_build_state(conn: Any) -> dict[str, object]:
@@ -3018,6 +3025,60 @@ def get_public_metrics_daily_counts(
             }
         )
     return rows
+
+
+def get_public_openai_token_totals(conn: Any, *, days: int) -> dict[str, object]:
+    """Return daily measured usage without attributing image calls to text totals."""
+    from .openai_budget import IMAGE_STAGE
+
+    timezone = "America/New_York"
+    rows = conn.execute(
+        """
+        WITH bounds AS (
+          SELECT (now() AT TIME ZONE %(tz)s)::date AS today
+        ), dates AS (
+          SELECT today - offset_days AS day, today
+          FROM bounds CROSS JOIN generate_series(0, %(days)s - 1) AS g(offset_days)
+        ), measured AS (
+          SELECT (created_at AT TIME ZONE %(tz)s)::date AS day,
+                 stage = %(image_stage)s AS image,
+                 (usage_metrics->>'input_tokens')::bigint AS input_tokens,
+                 (usage_metrics->>'output_tokens')::bigint AS output_tokens
+          FROM openai_budget_calls, bounds
+          WHERE status = 'charged'
+            AND created_at >= ((today - (%(days)s - 1))::timestamp AT TIME ZONE %(tz)s)
+        ), totals AS (
+          SELECT day,
+                 sum(input_tokens) FILTER (WHERE NOT image) AS sent,
+                 sum(output_tokens) FILTER (WHERE NOT image) AS received,
+                 sum(output_tokens) FILTER (WHERE image) AS image_output,
+                 bool_or(CASE WHEN image THEN output_tokens IS NULL
+                              ELSE input_tokens IS NULL OR output_tokens IS NULL END) AS incomplete_usage
+          FROM measured
+          GROUP BY day
+        )
+        SELECT d.day, d.day < d.today, sent, received, image_output, incomplete_usage
+        FROM dates d LEFT JOIN totals USING (day)
+        ORDER BY d.day
+        """,
+        {"tz": timezone, "days": days, "image_stage": IMAGE_STAGE},
+    ).fetchall()
+    return {
+        "timezone": timezone,
+        "days": [
+            {
+                "day": day.isoformat(),
+                "label": day.strftime("%m-%d"),
+                "sent": int(sent) if sent is not None else None,
+                "received": int(received) if received is not None else None,
+                "image_output_tokens": int(image) if image is not None else None,
+                "finalized": finalized,
+                "available": any(value is not None for value in (sent, received, image)),
+                "incomplete_usage": bool(incomplete_usage),
+            }
+            for day, finalized, sent, received, image, incomplete_usage in rows
+        ],
+    }
 
 
 def has_pending_article_job(
@@ -3853,6 +3914,8 @@ def claim_next_job(
     lock_timeout_seconds: int | None = None,
     allowed_queues: list[str] | None = None,
     lease_seconds: int | None = None,
+    *,
+    only_job_id: str | None = None,
 ) -> Job | None:
     if allowed_types is not None and not allowed_types:
         return None
@@ -3872,7 +3935,7 @@ def claim_next_job(
                 stale_placeholders = ",".join(["%s"] * len(allowed_queues))
                 stale_queue_clause = f" AND {effective_queue_name} IN ({stale_placeholders})"
                 stale_params.extend(allowed_queues)
-            if lock_timeout_seconds is not None:
+            if lock_timeout_seconds is not None and only_job_id is None:
                 # Use the caller's lock timeout. LLM jobs can legitimately run much
                 # longer than the global stale default while waiting on a provider.
                 try:
@@ -3894,10 +3957,11 @@ def claim_next_job(
                     WHERE status = 'running'
                       AND COALESCE(heartbeat_at, locked_at) IS NOT NULL
                       AND COALESCE(heartbeat_at, locked_at) < %s
+                      AND (lease_expires_at IS NULL OR lease_expires_at <= %s)
                       {stale_type_clause}
                       {stale_queue_clause}
                     """,
-                    tuple([utc_now_iso(), cutoff] + stale_params),
+                    tuple([utc_now_iso(), cutoff, utc_now_iso()] + stale_params),
                 )
             params: list[object] = []
             type_clause = ""
@@ -3910,6 +3974,10 @@ def claim_next_job(
                 placeholders = ",".join(["%s"] * len(allowed_queues))
                 queue_clause = f" AND {effective_queue_name} IN ({placeholders})"
                 params.extend(allowed_queues)
+            id_clause = ""
+            if only_job_id is not None:
+                id_clause = " AND id = %s"
+                params.append(only_job_id)
             now = utc_now_iso()
             lease_expires_at = (
                 utc_now_iso_offset(seconds=lease_seconds)
@@ -3926,6 +3994,7 @@ def claim_next_job(
                       AND COALESCE(available_at, requested_at) <= %s
                       {type_clause}
                       {queue_clause}
+                      {id_clause}
                     ORDER BY priority DESC, requested_at ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -4692,13 +4761,22 @@ def list_article_ids_missing_summary(conn: Any, source_id: str) -> list[int]:
     return [int(row[0]) for row in cursor.fetchall()]
 
 
-def list_article_ids_missing_context_pack(conn: Any, limit: int | None = 200) -> list[int]:
+CONTEXT_AUTO_RETRY_HOLD = "openai_incomplete_or_refused"
+
+
+def list_article_ids_missing_context_pack(
+    conn: Any, limit: int | None = 200, *, skip_held: bool = False,
+) -> list[int]:
     if not _table_exists(conn, "articles"):
         return []
     columns = _table_columns(conn, "articles")
     if "context_llm" not in columns:
         return []
     clauses: list[str] = ["(context_llm IS NULL OR context_llm = '')"]
+    params: list[object] = []
+    if skip_held and "context_error" in columns:
+        clauses.append("(context_error IS NULL OR context_error <> %s)")
+        params.append(CONTEXT_AUTO_RETRY_HOLD)
     content_ready = []
     if "has_full_content" in columns:
         content_ready.append("has_full_content = 1")
@@ -4720,7 +4798,6 @@ def list_article_ids_missing_context_pack(conn: Any, limit: int | None = 200) ->
         clauses.append(f"(content_error IS NULL OR NOT ({error_404_clause} OR {error_stale_clause}))")
     where_sql = " AND ".join(clauses)
     limit_sql = ""
-    params: list[object] = []
     if limit is not None:
         limit_sql = " LIMIT %s"
         params.append(int(limit))
@@ -9938,6 +10015,11 @@ def update_article_content(
             article_id,
         ),
     )
+    if (has_full_content and not content_error
+            and (os.getenv("SV_EVENT_FOLLOWUP_DEV_ENABLED") == "1" or os.getenv("SV_EVENT_FOLLOWUP_PROD_ENABLED") == "1")):
+        from .event_followup import admit_article
+
+        admit_article(conn, article_id)
     conn.commit()
 
 
@@ -9974,6 +10056,11 @@ def update_article_summary(
             article_id,
         ),
     )
+    if (summary_llm and not summary_error
+            and (os.getenv("SV_EVENT_FOLLOWUP_DEV_ENABLED") == "1" or os.getenv("SV_EVENT_FOLLOWUP_PROD_ENABLED") == "1")):
+        from .event_followup import admit_article
+
+        admit_article(conn, article_id)
     conn.commit()
 
 

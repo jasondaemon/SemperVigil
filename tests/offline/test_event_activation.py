@@ -164,18 +164,18 @@ def test_release_and_database_bounds_preserve_current(tmp_path, monkeypatch):
     assert current.readlink() == Path("releases/new")
 
 
-@pytest.mark.parametrize("flag,guard_result,expected", [(None, 99, "new"), ("0", 99, "new"),
-    ("1", 1, "old"), ("unexpected", 0, "old")])
-def test_actual_shell_activation_branch_without_running_hugo(tmp_path, flag, guard_result, expected):
+@pytest.mark.parametrize("flag,followup,guard_result,expected", [(None, "0", 99, "new"), ("0", "0", 99, "new"),
+    ("1", "0", 1, "old"), ("unexpected", "0", 0, "old"), ("1", "1", 1, "old"), ("0", "1", 1, "old")])
+def test_actual_shell_activation_branch_without_running_hugo(tmp_path, flag, followup, guard_result, expected):
     script = (Path(__file__).parents[2] / "tools/hugo-build.sh").read_text()
-    start = script.index('    case "${SV_EVENT_ACTIVATION_CHECK:-0}"')
+    start = script.index('    case "${SV_EVENT_ACTIVATION_CHECK:-0}:${followup}"')
     end = script.index("    esac", start) + len("    esac")
     branch = script[start:end]
     (tmp_path / "releases/old").mkdir(parents=True)
     (tmp_path / "releases/new").mkdir()
     current = tmp_path / "current"
     current.symlink_to("releases/old")
-    env = {**os.environ, "CURRENT_LINK": str(current), "rel_release": "releases/new",
+    env = {**os.environ, "CURRENT_LINK": str(current), "rel_release": "releases/new", "followup": followup,
            "release_dir": str(tmp_path / "releases/new")}
     env.pop("SV_EVENT_ACTIVATION_CHECK", None)
     env.pop("SV_EVENT_ACTIVATION_PYTHON", None)
@@ -185,7 +185,7 @@ def test_actual_shell_activation_branch_without_running_hugo(tmp_path, flag, gua
                             env=env, capture_output=True)
     assert current.readlink() == Path("releases/" + expected)
     assert (result.returncode == 0) == (expected == "new")
-    if flag == "1":
+    if flag == "1" or followup == "1":
         assert not (tmp_path / "releases/new").exists()
 
 
@@ -198,13 +198,14 @@ def test_cli_failure_does_not_disclose_connection_details(monkeypatch, capsys):
     assert "RuntimeError" in output and "secret" not in output
 
 
-@pytest.mark.parametrize("flag", ["0", "1"])
-def test_builder_passes_its_application_interpreter_without_running_hugo(monkeypatch, tmp_path, flag):
+@pytest.mark.parametrize("flag,followup", [("0", "0"), ("1", "0"), ("0", "1"), ("1", "1")])
+def test_builder_passes_its_application_interpreter_without_running_hugo(monkeypatch, tmp_path, flag, followup):
     from sempervigil import builder
     monkeypatch.setenv("SV_EVENT_ACTIVATION_CHECK", flag)
+    monkeypatch.setenv("SV_EVENT_FOLLOWUP_BUILD", followup)
     def popen(cmd, **kwargs):
         assert cmd == ["/bin/sh", "/app/tools/hugo-build.sh"]
-        if flag == "1":
+        if "1" in (flag, followup):
             assert kwargs["env"]["SV_EVENT_ACTIVATION_PYTHON"] == builder.sys.executable
         else:
             assert kwargs["env"] is None

@@ -2,6 +2,8 @@
 
 > **Current runtime notes:** see [CURRENT_CONTEXT.md](CURRENT_CONTEXT.md) before troubleshooting or starting a new chat.
 
+The modern workspace at `/admin/workspace/` includes **Documentation**, with the maintained [platform data-flow source](../admin-web/src/PlatformWorkflow.tsx). The following sections describe the legacy UI.
+
 Admin UI is served at `/ui` from the admin container. If `SV_ADMIN_TOKEN` is set,
 login via `/ui/login`.
 

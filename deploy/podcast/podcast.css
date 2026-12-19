@@ -1,0 +1,58 @@
+.podcast-content {
+  padding: clamp(1rem, 2.5vw, 2rem) 0 2rem;
+}
+.podcast-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem 1.5rem;
+}
+.podcast-intro p { margin: 0; }
+.podcast-intro a { font-weight: 650; }
+.podcast-content h2 {
+  margin: .3rem 0;
+  font: 700 clamp(1.35rem, 3vw, 2.6rem)/1.1 var(--headline, Georgia, serif);
+}
+.podcast-disclosure {
+  margin: 1rem 0 1.5rem;
+  padding: .7rem 1rem;
+  border-inline-start: 2px solid var(--red, #822e25);
+  background: var(--light, #f0eadd);
+  font-size: .9rem;
+}
+.podcast-disclosure p { margin: 0; }
+.podcast-content .meta { font-size: .875rem; }
+.podcast-content .listing {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) 2fr;
+  gap: 1.25rem;
+  border-top: 1px solid var(--rule, #817868);
+  padding: 1rem 0;
+}
+.podcast-content .listing p { margin: .25rem 0; }
+.podcast-content img { display: block; max-width: 100%; height: auto; }
+.podcast-listing-player, .podcast-detail-player { width: min(100%, 25rem); }
+.podcast-detail-player { margin: 1rem 0; }
+.podcast-notes { overflow-wrap: anywhere; white-space: pre-line; }
+.podcast-episode-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3.35fr) minmax(15rem, 1fr);
+  border-block: 1px solid var(--ink);
+}
+.podcast-episode-main {
+  min-width: 0;
+  padding: clamp(.75rem, 1.6vw, 1.4rem);
+  border-inline-end: 1px solid var(--ink);
+}
+.edition-tools.podcast-mobile { display: none; }
+@media (max-width: 43rem) {
+  .podcast-episode-layout { grid-template-columns: minmax(0, 1fr); }
+  .podcast-episode-main { border-inline-end: 0; border-bottom: 1px solid var(--ink); }
+  .edition-tools.podcast-mobile:has(.mobile-edition-menu) { display: block; border-bottom: 3px solid var(--ink); }
+  .edition-tools.podcast-mobile .mobile-edition-menu { display: block; }
+}
+@media (max-width: 35rem) {
+  .podcast-content .listing { grid-template-columns: 1fr; }
+  .podcast-content .listing img { width: 100%; max-height: 17rem; object-fit: cover; }
+}

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-sh /app/tools/ensure-dirs.sh
+sh "$(dirname "$0")/ensure-dirs.sh"
 
 SOURCE_DIR="${SV_HUGO_SOURCE_DIR:-/repo/site}"
 OUTPUT_DIR="${SV_HUGO_OUTPUT_DIR:-/site}"
@@ -116,6 +116,16 @@ release_lock() {
 trap release_lock EXIT
 acquire_lock
 
+followup="${SV_EVENT_FOLLOWUP_BUILD:-0}"
+followup_journal="${BUILD_CONFIG_DIR}/event-followup-release.json"
+if [ "$followup" = "1" ]; then
+  "${SV_EVENT_ACTIVATION_PYTHON:-python3}" -m sempervigil.event_followup_activation recover \
+    "$SOURCE_DIR" "$RELEASES_DIR" "$CURRENT_LINK" "$followup_journal"
+elif [ "$followup" != "0" ] || [ -e "$followup_journal" ] || [ -L "$followup_journal" ]; then
+  echo "error: invalid Event follow-up build flag or recovery pending"
+  exit 1
+fi
+
 attempt=1
 max_attempts=3
 success=0
@@ -137,7 +147,16 @@ while [ $attempt -le $max_attempts ]; do
   resource_dir="${RESOURCE_BASE}/${ts}.$$"
   mkdir -p "$resource_dir"
   release_dir="${RELEASES_DIR}/${ts}"
-  mkdir -p "$release_dir"
+  if [ "$followup" = "1" ]; then
+    while [ -e "$release_dir" ] || [ -L "$release_dir" ]; do
+      sleep 1
+      ts="$(date -u +%Y%m%d%H%M%S)"
+      release_dir="${RELEASES_DIR}/${ts}"
+    done
+    mkdir "$release_dir"
+  else
+    mkdir -p "$release_dir"
+  fi
   build_config="${BUILD_CONFIG_DIR}/hugo-build-${ts}.$$-attempt${attempt}.toml"
   cat >"$build_config" <<EOF
 resourceDir = "$resource_dir"
@@ -217,9 +236,22 @@ EOF
     printf '{\"generated_at\":\"%s\",\"release\":\"%s\"}\n' "$now" "$ts" >"$buildinfo"
     rel_release="releases/${ts}"
     # Events authority locks must cover the switch, not just a preceding check.
-    case "${SV_EVENT_ACTIVATION_CHECK:-0}" in
-      0) ln -sfn "$rel_release" "$CURRENT_LINK" ;;
-      1)
+    case "${SV_EVENT_ACTIVATION_CHECK:-0}:${followup}" in
+      0:0) ln -sfn "$rel_release" "$CURRENT_LINK" ;;
+      0:1|1:1)
+        if ! "${SV_EVENT_ACTIVATION_PYTHON:-python3}" -m sempervigil.event_followup_activation activate \
+          "$SOURCE_DIR" "$release_dir" "$CURRENT_LINK" "$followup_journal"; then
+          echo "error: Event follow-up activation did not settle"
+          if [ ! -e "$followup_journal" ] && [ "$(readlink "$CURRENT_LINK")" != "$rel_release" ]; then
+            rm -rf "$release_dir"
+          fi
+          if [ -n "${resource_dir:-}" ]; then rm -rf "$resource_dir"; fi
+          if [ -n "${build_config:-}" ]; then rm -f "$build_config"; fi
+          if [ -n "${temp_config_dir:-}" ]; then rm -rf "$temp_config_dir"; fi
+          exit 1
+        fi
+        ;;
+      1:0)
         if ! "${SV_EVENT_ACTIVATION_PYTHON:-python3}" -m sempervigil.event_activation "$release_dir" "$CURRENT_LINK"; then
           echo "error: Events activation failed; no unguarded activation attempted"
           rm -rf "$release_dir"

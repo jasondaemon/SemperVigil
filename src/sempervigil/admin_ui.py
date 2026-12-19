@@ -342,6 +342,15 @@ def ui_router(token_guard) -> APIRouter:
         )
 
     @router.get("/ai", response_class=HTMLResponse)
+    @router.get("/ai/revisions", response_class=HTMLResponse, include_in_schema=False)
+    def inference_revisions(request: Request):
+        return _render("admin/inference_revisions.html", _base_context(request))
+
+    @router.get("/jobs/{job_id}", response_class=HTMLResponse)
+    def job_inspection(request: Request, job_id: str):
+        return _render("admin/job_inspection.html", {**_base_context(request), "job_id": job_id})
+
+    @router.get("/ai/legacy", response_class=HTMLResponse)
     def ai_config(request: Request):
         conn = _get_conn()
         prompts_all = list_prompts(conn)

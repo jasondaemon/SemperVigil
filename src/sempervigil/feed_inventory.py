@@ -115,6 +115,24 @@ def feed_inventory_query(conn: Any, source_icons: tuple[str, ...] = ()) -> tuple
                 fragment_params.append(list(source_icons))
             dependency("tags", ("article_tags",),
                        "JOIN article_tags t ON t.article_id=b.owner", "t.tag")
+            dependency(
+                "content_topics", ("settings",),
+                "JOIN settings m ON split_part(m.key, '.', 5) = b.owner::text "
+                "AND starts_with(m.key, 'publication.content_topics.v1.article.')",
+                "m.key, m.value",
+            )
+            # Only days with stored metadata receipts depend on the active classifier.
+            # Include the current source so an edited article drops its stale projection.
+            dependency(
+                "verified_metadata", ("settings", "inference_config_current"),
+                "JOIN settings m ON m.key='inference.article_metadata_published.' || b.owner::text "
+                "JOIN inference_config_current i ON i.route_key='article_metadata' AND i.revision_id IS NOT NULL "
+                "JOIN articles a ON a.id=b.owner",
+                "i.revision_id, i.generation, m.value, m.updated_at"
+                + (", md5(a.content_text)" if "content_text" in columns else "")
+                + (", a.extracted_text_path" if "extracted_text_path" in columns else "")
+                + (", a.updated_at" if "updated_at" in columns else ""),
+            )
             dependency("events", ("event_articles", "events"),
                        "JOIN event_articles l ON l.article_id=b.owner JOIN events e ON e.id=l.event_id",
                        "e.event_key")

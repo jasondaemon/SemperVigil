@@ -10,6 +10,7 @@ import pytest
 
 from sempervigil import worker
 from sempervigil import article_hosted_jobs
+from sempervigil.services import article_metadata_publication_read
 
 pytestmark = pytest.mark.offline
 
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.offline
 def export_case(tmp_path, monkeypatch, request):
     monkeypatch.setenv("SV_REGULATORY_FEED_START_DAY", "2026-09-08")
     monkeypatch.setattr(article_hosted_jobs, "regulatory_rows", lambda *a, **kw: [])
+    monkeypatch.setattr(article_metadata_publication_read, "published_tags", lambda *a: None)
     day = "2026-09-08"
     root = tmp_path / "shared" / "feed"
     source = tmp_path / "source"
@@ -115,6 +117,25 @@ def test_recent_refresh_reuses_unchanged_day(export_case, monkeypatch):
     monkeypatch.setattr(worker, "_build_feed_day_payload", unexpected)
     refresh()
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+def test_archive_refresh_applies_verified_metadata_when_inventory_changes(export_case, monkeypatch):
+    _, path, _, refresh, stats = export_case
+    stats[0]["content_signature"] = "unverified"
+    refresh()
+    before = path.read_bytes()
+    assert "breach" not in before.decode()
+
+    stats[0]["content_signature"] = "with-receipt"
+    monkeypatch.setattr(article_metadata_publication_read, "published_tags", lambda *a: {"breach"})
+    refresh()
+    article = next(item for item in json.loads(path.read_text())["items"] if item["kind"] == "article")
+    assert "breach" in article["tags"]
+
+    stats[0]["content_signature"] = "unverified"
+    monkeypatch.setattr(article_metadata_publication_read, "published_tags", lambda *a: None)
+    refresh()
+    assert path.read_bytes() == before
 
 
 def test_regulatory_schema_refreshes_only_forward_days(export_case, monkeypatch):

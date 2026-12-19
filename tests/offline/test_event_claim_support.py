@@ -10,7 +10,7 @@ from sempervigil import event_claim_support as support, event_deconstruction as 
 from test_event_review import database, get_packet, resign
 from test_event_scope import proposal
 from test_event_deconstruction import response
-from test_event_assessment import configured
+from test_event_assessment import completion_response, configured
 from sempervigil import event_review_jobs as jobs, worker, admin
 from sempervigil.services import ai_service
 from sempervigil.llm import router
@@ -252,8 +252,8 @@ def test_queued_audit_uses_existing_worker_viewer_and_cache(database, monkeypatc
     monkeypatch.setenv('SV_DB_URL', 'unused')
     monkeypatch.setattr(ai_service, 'get_prompt', lambda *a: {
         'system_template': support.SYSTEM_PROMPT, 'user_template': '{{input}}'})
-    model = Mock(return_value={'parsed': phase_answer(), 'schema_valid': True})
-    monkeypatch.setattr(worker, 'run_profile', model)
+    model = Mock(return_value=completion_response(phase_answer()))
+    monkeypatch.setattr(router, '_http_request', model)
     monkeypatch.setattr(jobs, 'snapshot', lambda *a, **kw: packet)
     monkeypatch.setattr(worker, '_log_job_claimed', lambda *a: None)
     monkeypatch.setattr(worker, 'is_job_canceled', lambda *a: False)
@@ -263,8 +263,10 @@ def test_queued_audit_uses_existing_worker_viewer_and_cache(database, monkeypatc
     payload = jobs.payload_for('event', ['Acme'], scope=scope, article_id=1, audit_source=key)
     job = SimpleNamespace(id='support-job', job_type=jobs.JOB_TYPE, payload=payload)
     result = worker.run_claimed_job(None, None, job, logging.getLogger('test'))
-    assert model.call_args.args[1] == 'support-profile'
-    assert model.call_args.kwargs['context']['event_claim_support_phase'] == 'context'
+    sent = [call.args[3] for call in model.call_args_list]
+    assert [json.loads(payload["messages"][1]["content"])["phase"] for payload in sent] == [
+        "quotation", "context"]
+    assert all(payload["response_format"] == support.response_format() for payload in sent)
     job.status, job.result = 'succeeded', result
     assert b'Private claim support audit' in jobs.read_artifact(job)
     assert not result['public_eligible']

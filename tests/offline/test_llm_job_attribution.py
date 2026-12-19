@@ -4,12 +4,14 @@ from types import SimpleNamespace
 import pytest
 
 from sempervigil import worker
+from sempervigil.services import article_metadata_production
 
 pytestmark = pytest.mark.offline
 
 
 @pytest.fixture
 def harness(monkeypatch):
+    monkeypatch.setattr(article_metadata_production, "enqueue_automatic", lambda *_: None)
     monkeypatch.setenv("SV_ARTICLE_STRICT_VALIDATION", "1")
     article = {"id": 7, "source_id": "example", "title": "Example", "content_text": "Evidence"}
     profile = {"id": "profile_example", "name": "Example", "primary_provider_id": "provider_example",
@@ -60,7 +62,7 @@ def test_records_actual_job_for_success_and_failure(monkeypatch, harness, job_ty
     assert actual_stage == stage
     assert text.endswith("Content:\nEvidence\n")
     assert kwargs == {"profile_id": "profile_example",
-                      "context": {"stage": stage, "job_type": job_type}}
+                      "context": {"stage": stage, "job_type": job_type, "job_id": job.id}}
     record = harness.records[0]
     assert record["job_id"] == job.id
     assert record["provider_id"] == "provider_example"

@@ -193,9 +193,9 @@ def assess(packet: dict, complete, *, scope: dict | None = None,
                              scope=scope, article_id=article_id, paired=paired)
 
 
-def response_format(required_ids: list[str]) -> dict:
+def response_format(required_ids: list[str], *, paired: bool = True) -> dict:
     """Constrain syntax at generation; application validation still checks IDs/pairs."""
-    if (type(required_ids) is not list or not 1 <= len(required_ids) <= 4
+    if (type(required_ids) is not list or not 1 <= len(required_ids) <= (4 if paired else MAX_ITEMS)
             or required_ids != ["p" + str(i + 1) for i in range(len(required_ids))]):
         raise ValueError("invalid_assessment_format_ids")
     row = {"type": "object", "additionalProperties": False,

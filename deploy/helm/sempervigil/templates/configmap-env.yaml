@@ -29,8 +29,25 @@ data:
   SV_LOG_DIR: /log
   SV_EVENT_REVIEW_ENABLED: {{ .Values.env.SV_EVENT_REVIEW_ENABLED | quote }}
   SV_ARTICLE_REVIEW_ENABLED: {{ .Values.env.SV_ARTICLE_REVIEW_ENABLED | default "0" | quote }}
+  {{- with .Values.env.SV_PRIVATE_ARTICLE_CONTEXT_PROFILE_ID }}
+  SV_PRIVATE_ARTICLE_CONTEXT_PROFILE_ID: {{ . | quote }}
+  {{- end }}
   SV_ARTICLE_INFERENCE_BACKEND: {{ .Values.env.SV_ARTICLE_INFERENCE_BACKEND | default "local" | quote }}
   SV_OPENAI_MONTHLY_BUDGET_USD: {{ .Values.env.SV_OPENAI_MONTHLY_BUDGET_USD | default "" | quote }}
+  {{- with .Values.env.SV_DIRECT_PROCESSING_LANES }}
+  SV_DIRECT_PROCESSING_LANES: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.env.SV_INFERENCE_REVISIONS_ENABLED }}
+  SV_INFERENCE_REVISIONS_ENABLED: {{ . | quote }}
+  {{- end }}
+  {{- $eventOpenaiGate := toString (.Values.env.SV_EVENT_OPENAI_MIGRATION_ENABLED | default "0") }}
+  {{- if and (ne $eventOpenaiGate "0") (ne $eventOpenaiGate "1") }}
+  {{- fail "env.SV_EVENT_OPENAI_MIGRATION_ENABLED must be 0 or 1" }}
+  {{- end }}
+  {{- if and (eq $eventOpenaiGate "1") (ne (toString .Values.env.SV_OPENAI_MONTHLY_BUDGET_USD) "90") }}
+  {{- fail "event OpenAI migration requires the canonical USD 90 monthly budget" }}
+  {{- end }}
+  SV_EVENT_OPENAI_MIGRATION_ENABLED: {{ $eventOpenaiGate | quote }}
   SV_REGULATORY_FEED_START_DAY: {{ .Values.env.SV_REGULATORY_FEED_START_DAY | default "" | quote }}
   SV_EVENT_LEDGER_COMPOSITION_ENABLED: {{ .Values.env.SV_EVENT_LEDGER_COMPOSITION_ENABLED | default "0" | quote }}
   SV_EVENT_SOURCE_REPORT_ENABLED: {{ .Values.env.SV_EVENT_SOURCE_REPORT_ENABLED | default "0" | quote }}

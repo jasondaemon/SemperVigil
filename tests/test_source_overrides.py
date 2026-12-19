@@ -24,6 +24,7 @@ def test_override_allowlist_blocklist() -> None:
     assert reason == "allowlist_miss"
 
 
+@pytest.mark.offline
 def test_jsonld_articlebody_extraction() -> None:
     html = """
     <html><head>
@@ -32,12 +33,26 @@ def test_jsonld_articlebody_extraction() -> None:
     </script>
     </head><body><p>fallback</p></body></html>
     """
-    overrides = {"content": {"mode": "jsonld_articlebody", "min_chars": 1}}
+    overrides = {"content": {"mode": "jsonld_articlebody", "min_chars": 1, "allow_fallback_to_default": False}}
     result = extract_content_from_html(
         html, overrides=overrides, logger=logging.getLogger("test")
     )
-    assert result["method"].startswith("jsonld_articlebody")
-    assert "Hello world body." in result["content_text"]
+    assert result == {"method": "jsonld_articlebody", "content_text": "Hello world body."}
+
+
+@pytest.mark.offline
+@pytest.mark.parametrize("selectors,expected", [
+    (["#articlebody", ".post-body", "#articlebody"], "Main body Repeated Repeated Caption"),
+    ([".post-body", "#articlebody"], "Caption Main body Repeated Repeated"),
+])
+def test_overlapping_content_selectors_emit_each_text_node_once(selectors, expected):
+    html = ('<div class="post-body"><p>Caption</p><div id="articlebody">'
+            '<p>Main <strong>body</strong></p><p>Repeated</p><p>Repeated</p>'
+            '<div class="latest">Excluded</div></div></div>')
+    overrides = {"content": {"mode": "css_selectors", "include_selectors": selectors,
+                             "exclude_selectors": [".latest"], "allow_fallback_to_default": False}}
+    result = extract_content_from_html(html, overrides=overrides, logger=logging.getLogger("test"))
+    assert result == {"method": "css_selectors", "content_text": expected}
 
 
 def test_discovery_mode_rss_only_defaults() -> None:

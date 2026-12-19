@@ -94,7 +94,7 @@ def test_source_validator_distinguishes_incident_conflicts_from_updates(monkeypa
     from sempervigil import worker
 
     prompts = []
-    monkeypatch.setattr(worker, "_event_source_validation_profile", lambda _conn: {"id": "profile"})
+    monkeypatch.setattr(worker, "_event_source_validation_profile", lambda _conn, **_kwargs: {"id": "profile"})
     monkeypatch.setattr(worker, "run_profile", lambda _conn, _id, prompt, _logger, **_kw:
                         prompts.append(prompt) or {"parsed": {
                             "related": True, "confidence": 0.99,

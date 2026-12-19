@@ -6,6 +6,20 @@ import json
 from .utils import utc_now_iso
 
 
+def migrate_event_attention(conn) -> None:
+    from . import event_attention
+
+    if not event_attention.enabled():
+        return
+
+    version = "pg_event_attention_001"
+    conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+    if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s", (version,)).fetchone():
+        conn.execute(event_attention.SCHEMA)
+        conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (%s,%s)",
+                     (version, utc_now_iso()))
+
+
 def _has_column(conn, table: str, column: str) -> bool:
     row = conn.execute(
         """
@@ -737,6 +751,113 @@ def apply_migrations_pg(conn) -> None:
             conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s)",
                          ("pg_article_hosted_073", utc_now_iso()))
             conn.commit()
+        if "pg_inference_config_074" not in applied:
+            _migrate_inference_config(conn)
+            conn.commit()
+        if "pg_inference_provenance_076" not in applied:
+            _migrate_inference_provenance(conn)
+            conn.commit()
+        if "pg_inference_evaluation_output_077" not in applied:
+            _migrate_inference_evaluation_output(conn)
+            conn.commit()
+        if "pg_admin_oidc_state_078" not in applied:
+            _migrate_admin_oidc_state(conn)
+            conn.commit()
+        if "pg_openai_call_usage_079" not in applied:
+            conn.execute("ALTER TABLE openai_budget_calls ADD COLUMN IF NOT EXISTS usage_metrics JSONB")
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_openai_call_usage_079", utc_now_iso()))
+            conn.commit()
+        if "pg_illustration_assets_080" not in applied:
+            from .illustration_assets import SCHEMA
+
+            for statement in SCHEMA:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_illustration_assets_080", utc_now_iso()))
+            conn.commit()
+        if "pg_research_arxiv_081" not in applied:
+            from .research_arxiv_store import SCHEMA as research_schema
+
+            conn.execute(research_schema)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_research_arxiv_081", utc_now_iso()))
+            conn.commit()
+        if "pg_research_editorial_082" not in applied:
+            from .research_editorial import SCHEMA as research_editorial_schema
+
+            conn.execute(research_editorial_schema)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_research_editorial_082", utc_now_iso()))
+            conn.commit()
+        if "pg_podcast_001" not in applied:
+            from .podcast import SCHEMA as podcast_schema
+
+            conn.execute(podcast_schema)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_podcast_001", utc_now_iso()))
+            conn.commit()
+        if "pg_podcast_002" not in applied:
+            from .podcast_release import SCHEMA as podcast_release_schema
+
+            conn.execute(podcast_release_schema)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_podcast_002", utc_now_iso()))
+            conn.commit()
+        if "pg_podcast_003" not in applied:
+            from .podcast_release import SCHEMA as podcast_production_schema
+
+            conn.execute(podcast_production_schema)
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                         ("pg_podcast_003", utc_now_iso()))
+            conn.commit()
+        if "pg_podcast_004" not in applied:
+            from .podcast_release import CORRECTION_RECOVERY_SCHEMA
+
+            conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+            version = "pg_podcast_004"
+            if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s", (version,)).fetchone():
+                conn.execute(CORRECTION_RECOVERY_SCHEMA)
+                conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s)",
+                             (version, utc_now_iso()))
+            conn.commit()
+        if "pg_breach_intake_083" not in applied:
+            from .breach_store import SCHEMA, seed_sources
+
+            version = "pg_breach_intake_083"
+            conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+            if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s", (version,)).fetchone():
+                conn.execute(SCHEMA)
+                seed_sources(conn)
+                conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(%s,%s)",
+                             (version, utc_now_iso()))
+            conn.commit()
+        if "pg_event_attention_001" not in applied:
+            migrate_event_attention(conn)
+            conn.commit()
+        if "pg_event_followup_001" not in applied:
+            from . import event_followup
+
+            if event_followup.enabled():
+                migrate_event_attention(conn)
+                conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+                if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s",
+                                    ("pg_event_followup_001",)).fetchone():
+                    conn.execute(event_followup.SCHEMA)
+                    conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (%s,%s)",
+                                 ("pg_event_followup_001", utc_now_iso()))
+                conn.commit()
+        if "pg_event_followup_editorial_001" not in applied:
+            from . import event_followup_editorial
+
+            if event_followup_editorial.enabled():
+                conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+                if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s",
+                                    ("pg_event_followup_editorial_001",)).fetchone():
+                    conn.execute(event_followup_editorial.SCHEMA)
+                    conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (%s,%s)",
+                                 ("pg_event_followup_editorial_001", utc_now_iso()))
+                conn.commit()
         return
     _bootstrap_schema(conn)
     conn.execute(
@@ -6646,4 +6767,132 @@ def _migrate_event_repair_openai_model(conn) -> None:
         ("model_openai_gpt_5_6_sol", provider[0], "gpt-5.6-sol", 1050000,
          json.dumps({"max_completion_tokens": 2048, "reasoning_effort": "low"}),
          json.dumps(["event_composition_repair", "hosted", "bounded"])),
+    )
+
+
+def _migrate_inference_config(conn) -> None:
+    version = "pg_inference_config_074"
+    conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+    if conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version=%s", (version,)
+    ).fetchone():
+        return
+    conn.execute("""
+        CREATE TABLE inference_config_revisions (
+            revision_id TEXT PRIMARY KEY,
+            route_key TEXT NOT NULL,
+            snapshot JSON NOT NULL CHECK (json_typeof(snapshot) = 'object'),
+            created_by TEXT NOT NULL CHECK (btrim(created_by) <> ''),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            UNIQUE (route_key, revision_id)
+        );
+        CREATE INDEX inference_config_revision_history
+            ON inference_config_revisions(route_key, created_at DESC, revision_id);
+
+        CREATE TABLE inference_config_current (
+            route_key TEXT PRIMARY KEY,
+            revision_id TEXT,
+            generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
+            CHECK (generation > 0 OR revision_id IS NULL),
+            FOREIGN KEY (route_key, revision_id)
+                REFERENCES inference_config_revisions(route_key, revision_id)
+        );
+
+        CREATE TABLE inference_config_audit (
+            route_key TEXT NOT NULL,
+            generation BIGINT NOT NULL CHECK (generation > 0),
+            action TEXT NOT NULL CHECK (action IN ('activate', 'rollback')),
+            from_revision_id TEXT,
+            to_revision_id TEXT,
+            actor TEXT NOT NULL CHECK (btrim(actor) <> ''),
+            reason TEXT NOT NULL CHECK (btrim(reason) <> ''),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (route_key, generation),
+            CHECK (from_revision_id IS DISTINCT FROM to_revision_id),
+            CHECK (action <> 'activate' OR to_revision_id IS NOT NULL),
+            FOREIGN KEY (route_key, from_revision_id)
+                REFERENCES inference_config_revisions(route_key, revision_id),
+            FOREIGN KEY (route_key, to_revision_id)
+                REFERENCES inference_config_revisions(route_key, revision_id)
+        );
+        CREATE INDEX inference_config_audit_target
+            ON inference_config_audit(route_key, to_revision_id);
+
+        CREATE FUNCTION refuse_inference_config_mutation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION USING ERRCODE = '55000',
+                MESSAGE = TG_TABLE_NAME || ' is append-only';
+        END $$;
+        CREATE TRIGGER inference_config_revisions_immutable
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON inference_config_revisions
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_inference_config_mutation();
+        CREATE TRIGGER inference_config_audit_immutable
+            BEFORE UPDATE OR DELETE OR TRUNCATE ON inference_config_audit
+            FOR EACH STATEMENT EXECUTE FUNCTION refuse_inference_config_mutation();
+    """)
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (%s, %s)",
+        (version, utc_now_iso()),
+    )
+
+
+def _migrate_inference_provenance(conn) -> None:
+    version = "pg_inference_provenance_076"
+    conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+    if conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s", (version,)).fetchone():
+        return
+    conn.execute("""
+        CREATE TABLE inference_job_inputs (
+            job_id TEXT NOT NULL,
+            route_key TEXT NOT NULL,
+            revision_id TEXT NOT NULL,
+            input_sha256 TEXT NOT NULL CHECK (input_sha256 ~ '^[0-9a-f]{64}$'),
+            PRIMARY KEY (job_id, route_key),
+            FOREIGN KEY (route_key, revision_id)
+                REFERENCES inference_config_revisions(route_key, revision_id)
+        );
+        CREATE TABLE inference_config_evaluations (
+            revision_id TEXT NOT NULL REFERENCES inference_config_revisions(revision_id),
+            input_sha256 TEXT NOT NULL CHECK (input_sha256 ~ '^[0-9a-f]{64}$'),
+            schema_valid BOOLEAN NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (revision_id, input_sha256)
+        );
+    """)
+    conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (%s,%s)",
+                 (version, utc_now_iso()))
+
+
+def _migrate_inference_evaluation_output(conn) -> None:
+    version = "pg_inference_evaluation_output_077"
+    conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+    if conn.execute("SELECT 1 FROM schema_migrations WHERE version=%s", (version,)).fetchone():
+        return
+    conn.execute("ALTER TABLE inference_config_evaluations ADD COLUMN result_json JSONB")
+    conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (%s,%s)",
+                 (version, utc_now_iso()))
+
+
+def _migrate_admin_oidc_state(conn) -> None:
+    version = "pg_admin_oidc_state_078"
+    conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+    if conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version=%s", (version,)
+    ).fetchone():
+        return
+    conn.execute("""
+        CREATE TABLE admin_oidc_state (
+            scope text NOT NULL,
+            kind text NOT NULL,
+            id_hash text NOT NULL,
+            payload jsonb NOT NULL,
+            expires_at timestamptz NOT NULL,
+            PRIMARY KEY (scope, kind, id_hash)
+        );
+        CREATE INDEX admin_oidc_state_expires_idx ON admin_oidc_state (expires_at);
+    """)
+    conn.execute(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES (%s, %s)",
+        (version, utc_now_iso()),
     )

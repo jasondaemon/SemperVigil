@@ -1,0 +1,218 @@
+"""Compare narration while allowing narrow, formatting-only ASR differences."""
+from bisect import bisect_right
+from difflib import SequenceMatcher
+from decimal import Decimal
+from itertools import accumulate
+import re
+import unicodedata
+
+_ALIASES = (
+    (r"\bplug[ -]+in(s?)\b", r"plugin\1"),
+    (r"\ba hundred\b", "one hundred"),
+    (r"\bdee[ -]+mark\b", "dmarc"),
+    (r"\b(?:light|lite)[ -]+(?:llm|l[ -]+l[ -]+m)\b", "litellm"),
+    (r"\bhealth[ -]+care\b", "healthcare"),
+    (r"\bmy[ -]*tell?\b", "mitel"),
+    (r"\bmy[ -]*collab\b", "micollab"),
+    (r"\bmy[ -]*voice\b", "mivoice"),
+    (r"\bre[ -]+install\b", "reinstall"),
+    (r"\bmicro[ -]+(patch(?:es)?)\b", r"micro\1"),
+    (r"\ba[ -]+i\b", "ai"),
+    (r"\ba[ -]+p[ -]+t\b", "apt"),
+    (r"\br[ -]+p[ -]+m\b", "rpm"),
+    (r"\bi[ -]+d\b", "id"),
+    (r"\bprep[ -]+print\b", "preprint"),
+    (r"\bpre[ -]+release\b", "prerelease"),
+    (r"\bnode(?=\d+\b)", "node "),
+    (r"\b(?:cyber news|cybernews)\b", "cybernews"),
+    (r"\bhostel ?world\b", "hostelworld"),
+    (r"\b(jason) damon\b", r"\1 daemon"),
+    (r"\bpy[ -]?p[ -]?i\b", "pypi"),
+    (r"\b(?:cyber[ -]+attack|cyberattack)\b", "cyberattack"),
+    (r"\b(?:cyber[ -]+security|cybersecurity)\b", "cybersecurity"),
+    (r"\b(?:change[ -]+log|changelog)\b", "changelog"),
+    (r"\b(?:bleeping[ -]+computer|bleepingcomputer)\b", "bleepingcomputer"),
+    (r"\b(?:security[ -]+week|securityweek)\b", "securityweek"),
+    (r"\b(?:deep[ -]+health|deephealth)\b", "deephealth"),
+    (r"\b(?:cyber[ -]+daily|cyberdaily)\b", "cyberdaily"),
+    (r"\b(?:node(?:\.|[ -]+(?:dot[ -]+)?)[ -]*j[ -]*s|nodejs)\b", "nodejs"),
+    (r"\b(?:a[ -]+s[ -]+p[ -]+dot[ -]+net|asp[. -]+net)\b", "aspnet"),
+    (r"\b(?:p[ -]+h[ -]+p|php)[ -]+(?:f[ -]+p[ -]+m|fpm)\b", "php fpm"),
+    (r"\bp[ -]+h[ -]+p\b", "php"),
+    (r"\ba[ -]+p[ -]+i\b", "api"),
+    (r"\ba[ -]+s[ -]+a\b", "asa"),
+    (r"\bh[ -]+t[ -]+t[ -]+p\b", "http"),
+    (r"\bx[ -]+m[ -]+l\b", "xml"),
+    (r"\bf[ -]+s[ -]+b\b", "fsb"),
+    (r"\bu[ -]+k\b", "uk"),
+    (r"\bi[ -]+i[ -]+s[ -]*2\b", "iis2"),
+    (r"\bb[ -]+n[ -]+s[ -]+f\b", "bnsf"),
+    (r"\bi[ -]+i[ -]+s\b", "iis"),
+    (r"\bc[ -]+g[ -]+i\b", "cgi"),
+    (r"\bp[ -]+m\b", "pm"),
+    (r"\ba[ -]+m\b(?=\s+(?:eastern|central|mountain|pacific)\b)", "am"),
+    (r"\b(?:dot[ -]+)?net framework\b", "net framework"),
+    (r"\bwindows server 2012 r 2\b", "windows server 2012 r2"),
+    (r"\bmicro[ -]+patch\b", "micropatch"),
+    (r"\bcentre\b", "center"),
+    (r"\bbooking(?:\.|[ -]+dot[ -]+)com\b", "bookingcom"),
+)
+_NUMBERS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(20)))
+_NUMBERS.update(dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20,100,10))))
+_ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(), range(1,21)))
+_ORDINALS.update(dict(zip("thirtieth fortieth fiftieth sixtieth seventieth eightieth ninetieth".split(),range(30,100,10))))
+
+
+_DIGIT = r"(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine)"
+_VERSION_SPOKEN = re.compile(rf"\b{_DIGIT}(?:[ -]+{_DIGIT})*(?: +point +{_DIGIT}(?:[ -]+{_DIGIT})*){{2,}}\b")
+_YEAR_WORD = r"(?:eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?"
+_MONTHS = ("january", "february", "march", "april", "may", "june",
+           "july", "august", "september", "october", "november", "december")
+_WEEKDAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+_DATE_WITH_SPLIT_YEAR = re.compile(
+    rf"\b({'|'.join(_MONTHS)}) ([1-9]|[12][0-9]|3[01]) 20 (1[1-9]|[23][0-9])\b"
+)
+
+
+def spoken_version(match):
+    parts = match[0].split(" point ")
+    return ".".join("".join(str(_NUMBERS.get(digit, digit)) for digit in re.split(r"[ -]+", part.strip()))
+                    for part in parts)
+
+
+def spoken_year(match):
+    digits = sum(_NUMBERS[word] for word in re.split(r"[ -]+", match[2]))
+    return f"{match[1]} {2000 + digits}"
+
+
+def normalize(text):
+    text = unicodedata.normalize("NFKD", text.casefold().replace("’", "'").replace("—", " ").replace("–", " "))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = _VERSION_SPOKEN.sub(spoken_version, text)
+    text = re.sub(rf"\b(in|since|during|through) twenty ({_YEAR_WORD})\b", spoken_year, text)
+    for pattern, replace in _ALIASES:
+        text = re.sub(pattern, replace, text)
+    text = re.sub(rf"\b(at|was) (1[0-2]|[1-9])[.:]([0-5]\d) (?=(?:{_WEEKDAYS}|am|pm|morning|evening)\b)",
+                  r"\1 \2 \3 ", text)
+    text = re.sub(r"\bversion c[ -]*(\d+)[. ](\d+)\b", r"version c \1.\2", text)
+    text = re.sub(r"(?<=\d)[ ,](?=\d{3}\b)", "", text)
+    scales = {"hundred": 100, "thousand": 1000, "million": 1000000, "billion": 1000000000}
+    def scaled_amount(match):
+        amount = Decimal(match[1]) * scales[match[2]]
+        return format(amount.normalize(), "f")
+
+    def spoken_decimal(match):
+        whole, fractional, unit = match.groups()
+        digits = re.split(r"[ -]+", fractional)
+        if whole in _NUMBERS and all(_NUMBERS.get(digit, 10) < 10 for digit in digits):
+            decimal = Decimal("0." + "".join(str(_NUMBERS[digit]) for digit in digits))
+            amount = (Decimal(_NUMBERS[whole]) + decimal) * scales[unit]
+            return format(amount.normalize(), "f")
+        return match[0]
+
+    text = re.sub(rf"\b([a-z]+) point ({_DIGIT}(?:[ -]+{_DIGIT})*) (thousand|million|billion)\b", spoken_decimal, text)
+    text = re.sub(r"\b(\d+(?:\.\d+)?)\s+(thousand|million|billion)\b", scaled_amount, text)
+    text = re.sub(r"\$\s*(\d[\d.]*)", r"\1 dollars", text)
+    text = re.sub(r"£\s*(\d[\d.]*)", r"\1 pounds", text)
+    text = re.sub(r"\b(\d+)(st|nd|rd|th)\b", r"ordinal\1", text)
+    words = re.findall(r"[a-z]+[0-9]+|\d+(?:\.\d+)*|[a-z]+(?:'[a-z]+)?", text)
+    normalized = []
+    pos = 0
+    while pos < len(words):
+        word = words[pos]
+        if word not in _NUMBERS and word not in _ORDINALS:
+            normalized.append(word)
+            pos += 1
+            continue
+        number = total = 0
+        ordinal = False
+        while pos < len(words):
+            word = words[pos]
+            if word in _ORDINALS:
+                number += _ORDINALS[word]
+                ordinal = True
+                pos += 1
+                break
+            if word in _NUMBERS:
+                n = _NUMBERS[word]
+                if number % 100 and (number % 100 < 20 or n >= 10):
+                    break
+                number += n
+            elif word in scales:
+                if not number:
+                    break
+                if word == "hundred":
+                    number *= 100
+                else:
+                    total += number * scales[word]
+                    number = 0
+            elif word == "and" and (total or number >= 100) and pos + 1 < len(words) and words[pos+1] in _NUMBERS:
+                pass
+            else:
+                break
+            pos += 1
+        normalized.append(("ordinal" if ordinal else "") + str(total + number))
+    canonical = []
+    for token in normalized:
+        if (token.isdecimal() or token.startswith("ordinal") and token[7:].isdecimal()) and canonical:
+            if canonical[-1] in _MONTHS:
+                token = token.removeprefix("ordinal")
+        canonical.append(token)
+    version = " ".join(canonical)
+    version = _DATE_WITH_SPLIT_YEAR.sub(r"\1 \2 20\3", version)
+    version = re.sub(r"(?<=[a-z])'s\b", "s", version)
+    version = re.sub(r"\b(bnsf) ((?:[0-9] ){2,7}[0-9])\b",
+                     lambda match: match[1] + " " + match[2].replace(" ", ""), version)
+    version = re.sub(r"(?<=\d) point (?=\d)", ".", version)
+    version = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", version)
+    return version.split()
+
+
+def equivalent(expected, recognized):
+    return bool(recognized) and normalize(expected) == normalize(recognized)
+
+
+def transcript_edits(expected, recognized):
+    """Map transcript edits to one-based speaking turns."""
+    turns = [normalize(turn) for turn in expected]
+    reference = [word for turn in turns for word in turn]
+    actual = normalize(recognized)
+    if not actual or not reference:
+        return []
+    ends = list(accumulate(map(len, turns)))
+    edits = []
+    for tag, start, end, spoken_start, spoken_end in SequenceMatcher(None, reference, actual, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        first = min(start, len(reference) - 1)
+        last = max(first, end - 1)
+        if tag == "insert" and start in ends[:-1]:
+            first -= 1
+        edits.append({
+            "turns": list(range(bisect_right(ends, first) + 1, bisect_right(ends, last) + 2)),
+            "changed": " ".join(reference[start:end]),
+            "expected": " ".join(reference[max(first - 3, 0):min(max(end, first + 1) + 3, len(reference))])[:120],
+            "recognized": " ".join(actual[spoken_start:spoken_end])[:80],
+        })
+    return edits
+
+
+def affected_turns(expected, recognized):
+    return sorted({turn for edit in transcript_edits(expected, recognized) for turn in edit["turns"]})
+
+
+
+def turn_transcript_edits(expected, transcripts):
+    """A turn needs positive exact evidence from at least one unprompted decoder."""
+    edits = []
+    for index, (target, *observations) in enumerate(zip(expected, *transcripts, strict=True), 1):
+        if any(equivalent(target, observation) for observation in observations):
+            continue
+        candidates = [transcript_edits([target], observation) for observation in observations if normalize(observation)]
+        if candidates:
+            differences = min(candidates, key=lambda group: sum(
+                max(len(edit["changed"].split()), len(edit["recognized"].split()), 1) for edit in group))
+        else:
+            differences = [{"expected": target[:120], "changed": target[:120], "recognized": ""}]
+        edits.extend({**edit, "turns": [index]} for edit in differences)
+    return edits

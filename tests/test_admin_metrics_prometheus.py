@@ -92,6 +92,10 @@ def test_metrics_excludes_completed_history_from_queue(monkeypatch):
 def test_public_metrics_daily_api_exposes_daily_rows(monkeypatch):
     monkeypatch.setenv("SV_ADMIN_TOKEN", "secret")
     monkeypatch.setattr(
+        "sempervigil.admin.get_public_openai_token_totals",
+        lambda _conn, *, days: {"days": [{"image_output_tokens": 700}]},
+    )
+    monkeypatch.setattr(
         "sempervigil.admin.get_public_metrics_daily_counts",
         lambda _conn, days=14: [
             {"day": "2026-03-10", "articles": 106, "cves_high": 209, "cves_critical": 34},
@@ -109,3 +113,4 @@ def test_public_metrics_daily_api_exposes_daily_rows(monkeypatch):
     assert payload["days"] == 14
     assert payload["rows"][0]["day"] == "2026-03-10"
     assert payload["rows"][1]["cves_critical"] == 12
+    assert payload["llm_tokens"]["days"][0]["image_output_tokens"] == 700

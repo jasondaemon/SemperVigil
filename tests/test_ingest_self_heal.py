@@ -36,7 +36,9 @@ def test_ingest_self_heals_empty_tactics(monkeypatch):
     def fake_upsert_tactic(conn, tactic):
         created.append(tactic)
 
-    def fake_run_tactic(*args, **kwargs):
+    def fake_run_tactic(_source, tactic, runtime_config, *_args, **_kwargs):
+        assert runtime_config is config
+        assert tactic.config == {"feed_url": source.url}
         result = SourceResult(
             source_id=source.id,
             status="ok",

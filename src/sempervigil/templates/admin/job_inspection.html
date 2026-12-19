@@ -1,0 +1,15 @@
+{% extends "admin/base.html" %}
+{% set nav_active = "system" %}
+{% set nav_subactive = "jobs" %}
+{% block content %}
+<section class="panel" id="job-inspection" data-job-id="{{ job_id }}">
+  <a href="/ui/jobs">Back to jobs</a>
+  <h2>Job inspection</h2>
+  <p class="mono">{{ job_id }}</p>
+  <p id="job-inspection-status" role="status">Loading job…</p>
+  <dl id="job-inspection-metadata"></dl>
+  <h3>Inference provenance</h3>
+  <dl id="job-inspection-revisions"></dl>
+</section>
+<script defer src="/ui/static/admin/job-inspection.js"></script>
+{% endblock %}

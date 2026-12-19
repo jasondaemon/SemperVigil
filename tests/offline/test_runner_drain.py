@@ -30,7 +30,9 @@ def test_shutdown_waits_for_current_job_then_stops(monkeypatch):
     assert calls == [("local", "llm_local", False)]
 
 
-def test_sigterm_finishes_inflight_local_job_before_exit():
+@pytest.mark.parametrize("lane,direct_lanes", [("llm_local", ""), ("openai", "openai")])
+def test_sigterm_finishes_inflight_job_before_exit(monkeypatch, lane, direct_lanes):
+    monkeypatch.setenv("SV_DIRECT_PROCESSING_LANES", direct_lanes)
     script = """
 import sys
 import time
@@ -43,11 +45,11 @@ def current_job(runner_id, runner_type, shutdown_requested):
     print('finished', flush=True)
     return 0
 runner.run_once = current_job
-sys.argv = ['runner', '--runner', 'llm_local', '--sleep', '1']
+sys.argv = ['runner', '--runner', sys.argv[1], '--sleep', '1']
 raise SystemExit(runner.main())
 """
     process = subprocess.Popen(
-        [sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
+        [sys.executable, "-c", script, lane], stdout=subprocess.PIPE, text=True,
     )
     try:
         assert process.stdout.readline().strip() == "started"

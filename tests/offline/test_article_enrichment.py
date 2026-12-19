@@ -4,9 +4,36 @@ import sqlite3
 import pytest
 
 from sempervigil.article_enrichment import validated_output
-from sempervigil.storage import record_article_enrichment_error
+from sempervigil.storage import CONTEXT_AUTO_RETRY_HOLD, list_article_ids_missing_context_pack, record_article_enrichment_error
 
 pytestmark = pytest.mark.offline
+
+
+def test_context_catchup_skips_held_article_before_applying_limit(monkeypatch):
+    from sempervigil import storage
+
+    with sqlite3.connect(":memory:") as raw:
+        raw.execute("CREATE TABLE articles (id INTEGER, context_llm TEXT, context_error TEXT, "
+                    "content_text TEXT, ingested_at TEXT)")
+        raw.executemany("INSERT INTO articles VALUES (?, ?, ?, 'body', ?)", [
+            (40492, None, CONTEXT_AUTO_RETRY_HOLD, "2026-12-02"),
+            (41, None, None, "2026-12-01"),
+            (40, None, "timeout", "2026-11-30"),
+            (39, "completed", None, "2026-11-29"),
+        ])
+        monkeypatch.setattr(storage, "_table_exists", lambda *_: True)
+        monkeypatch.setattr(storage, "_table_columns", lambda *_: {
+            "id", "context_llm", "context_error", "content_text", "ingested_at",
+        })
+
+        class Connection:
+            def execute(self, query, params):
+                return raw.execute(query.replace("%s", "?"), params)
+
+        conn = Connection()
+        assert list_article_ids_missing_context_pack(conn, limit=1, skip_held=True) == [41]
+        assert list_article_ids_missing_context_pack(conn, limit=None, skip_held=True) == [41, 40]
+        assert list_article_ids_missing_context_pack(conn, limit=None) == [40492, 41, 40]
 
 
 def context():

@@ -1,4 +1,3 @@
-import copy
 import json
 import logging
 from types import SimpleNamespace
@@ -135,13 +134,20 @@ def configured(monkeypatch):
     monkeypatch.setenv("SV_EVENT_REVIEW_MODEL_ENABLED", "1")
     monkeypatch.setenv("SV_EVENT_REVIEW_PROFILE_ID", "review-profile")
     monkeypatch.setattr(worker, "insert_llm_run", Mock())
-    profile = {"id":"review-profile", "primary_model_id":"local-model", "primary_provider_id":"local",
+    profile = {"id":"review-profile", "primary_model_id":"review-model", "primary_provider_id":"openai",
+               "is_enabled":True,
                "prompt_id":"review-prompt", "fallback":[], "params":{
                    "temperature":0, "max_tokens":1024, "max_input_chars":12000}}
     monkeypatch.setattr(worker, "get_profile", lambda *a: profile)
-    monkeypatch.setattr(worker, "get_active_profile_for_stage", lambda *a: (copy.deepcopy(profile), "ok"))
-    monkeypatch.setattr(worker, "get_model", lambda *a: {"model_name":"ollama/qwen2.5:7b-instruct-16k"})
-    monkeypatch.setattr(worker, "get_provider", lambda *a: {"id":"local", "type":"openai_compatible"})
+    monkeypatch.setattr(worker, "get_model", lambda *a: {
+        "id":"review-model", "provider_id":"openai", "model_name":"gpt-6-luna", "is_enabled":True})
+    monkeypatch.setattr(worker, "get_provider", lambda *a: {
+        "id":"openai", "type":"openai_compatible", "is_enabled":True,
+        "base_url":"https://api.openai.com/v1", "timeout_s":30})
+    from sempervigil import private_review_transport
+    monkeypatch.setattr(private_review_transport, "load_provider_secret", lambda *a: "fake-key")
+    monkeypatch.setenv("SV_OPENAI_MONTHLY_BUDGET_USD", "90")
+    monkeypatch.setattr(router, "_http_request", Mock(side_effect=AssertionError("unmocked transport")))
     monkeypatch.setattr(ai_service, "get_prompt", lambda *a: {
         "system_template":assessment.SYSTEM_PROMPT, "user_template":"{{input}}"})
     return profile
@@ -153,35 +159,26 @@ def test_worker_default_makes_no_model_lookup(monkeypatch):
     assert worker._private_review_completion(None, None, None) is None
 
 
-def test_worker_calls_existing_router_with_job_attribution(monkeypatch):
+def completion_response(value):
+    return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]}
+
+
+def test_openai_envelope_reaches_assessment_validator(monkeypatch, database):
     configured(monkeypatch)
-    call = Mock(return_value={"parsed":{"decisions":[]}, "schema_valid":True})
-    monkeypatch.setattr(worker, "run_profile", call)
-    fn = worker._private_review_completion(None, SimpleNamespace(id="job-test"), logging.getLogger())
-    assert fn("input") == {"decisions": []}
-    assert call.call_args.kwargs["context"]["job_id"] == "job-test"
-    assert call.call_args.args[1] == "review-profile"
-
-
-def test_real_router_envelope_reaches_assessment_validator(monkeypatch, database):
-    profile = configured(monkeypatch)
     packet = get_packet(database)
-    monkeypatch.setattr(router, "get_profile", lambda *a: profile)
-    monkeypatch.setattr(router, "get_model", worker.get_model)
-    monkeypatch.setattr(router, "get_provider", worker.get_provider)
-    monkeypatch.setattr(router, "get_prompt", ai_service.get_prompt)
-    monkeypatch.setattr(router, "load_provider_secret", lambda *a: None)
-    monkeypatch.setattr(router, "load_runtime_config", lambda *a: {})
-    transport = Mock(return_value=json.dumps(response(packet)))
-    monkeypatch.setattr(router, "_call_provider", transport)
-    # Keep the actual run_profile / parsing / envelope path, not a router mock.
-    callback = worker._private_review_completion(None, SimpleNamespace(id="real-router"), logging.getLogger())
+    transport = Mock(return_value=completion_response(response(packet)))
+    monkeypatch.setattr(router, "_http_request", transport)
+    callback = worker._private_review_completion(None, SimpleNamespace(id="review"), logging.getLogger())
     result = assessment.assess(packet, callback)
     assert result["suggestions"] and result["public_eligible"] is False
     transport.assert_called_once()
-    assert transport.call_args.args[5]["max_tokens"] == 1024
-    assert transport.call_args.kwargs["context"]["job_id"] == "real-router"
-
+    method, url, _, payload, _ = transport.call_args.args
+    assert (method, url) == ("POST", "https://api.openai.com/v1/chat/completions")
+    assert payload["max_completion_tokens"] == 1024
+    assert payload["reasoning_effort"] == "none" and payload["store"] is False
+    assert payload["response_format"] == assessment.response_format(["p1"])
+    assert transport.call_args.kwargs["context"] == {
+        "job_id": "review", "stage": "event_review_private", "no_retry": True, "private_evidence": True}
 
 @pytest.mark.parametrize("valid", [True, False])
 def test_model_worker_dispatch_is_private_and_fails_closed(monkeypatch, tmp_path, database, valid):
@@ -194,8 +191,8 @@ def test_model_worker_dispatch_is_private_and_fails_closed(monkeypatch, tmp_path
     monkeypatch.setattr(jobs, "snapshot", lambda *a, **k: packet)
     monkeypatch.setattr(worker, "_log_job_claimed", lambda *a: None)
     monkeypatch.setattr(worker, "is_job_canceled", lambda *a: False)
-    call = Mock(return_value={"parsed":response(packet) if valid else {"publish": True}, "schema_valid":True})
-    monkeypatch.setattr(worker, "run_profile", call)
+    call = Mock(return_value=completion_response(response(packet) if valid else {"publish": True}))
+    monkeypatch.setattr(router, "_http_request", call)
     for name in ("mark_build_dirty", "update_event_report", "_handle_event_report_llm"):
         monkeypatch.setattr(worker, name, Mock(side_effect=AssertionError("must not publish")))
     job = SimpleNamespace(id="test", job_type=jobs.JOB_TYPE, payload=jobs.payload_for("event", ["Acme"]))

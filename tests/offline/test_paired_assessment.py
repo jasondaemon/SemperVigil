@@ -122,13 +122,16 @@ def test_pair_guard_one_call_schema_context_and_distinct_generation(monkeypatch,
         'system_template':assessment.SCOPED_SYSTEM_PROMPT,'user_template':'{{input}}'})
     job = SimpleNamespace(id='pair-job',payload={'scope':{},'article_id':1,'paired':True})
     complete = worker._private_review_completion(None,job,logging.getLogger())
-    run = Mock(return_value={'parsed':{'decisions':[{'id':'p1','decision':'hold','reason':'insufficient_context'}]},'schema_valid':True})
-    monkeypatch.setattr(worker,'run_profile',run)
+    from test_event_assessment import completion_response
+    run = Mock(return_value=completion_response(
+        {"decisions": [{"id": "p1", "decision": "hold", "reason": "insufficient_context"}]}))
+    monkeypatch.setattr(router, "_http_request", run)
     packet = get_packet(database)
     result = assessment.assess(packet,complete,scope=proposal(packet),article_id=1,paired=True)
     assert result['paired'] and not result['public_eligible']
-    assert run.call_args.kwargs['context']['event_assessment_ids'] == ['p1']
-    assert run.call_args.args[1] == 'pair-profile'
+    assert run.call_args.args[3]["response_format"] == assessment.response_format(["p1"])
+    assert worker._resolve_profile_ids_for_job(
+        None, SimpleNamespace(job_type=jobs.JOB_TYPE, payload=job.payload)) == ["pair-profile"]
     run.assert_called_once()
     profile['params']['max_tokens'] = 1536
     with pytest.raises(ValueError, match='private_review_profile_budget'):

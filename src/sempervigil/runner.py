@@ -9,7 +9,15 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from .storage import claim_next_job, complete_job, fail_job, heartbeat_job, init_db, is_job_canceled
+from .storage import (
+    claim_next_job,
+    complete_job,
+    fail_job,
+    heartbeat_job,
+    init_db,
+    is_job_canceled,
+    try_acquire_lease,
+)
 from .utils import configure_logging, log_event
 
 _RUNNER_TYPES: dict[str, dict[str, object]] = {
@@ -44,6 +52,67 @@ _RUNNER_TYPES: dict[str, dict[str, object]] = {
 }
 
 _RUNNER_IDLE = 3
+_PROCESSING_LIMIT_ENV = {
+    "llm_local": "SV_LLM_MAX_ACTIVE",
+    "openai": "SV_OPENAI_MAX_ACTIVE",
+}
+
+
+def direct_processing_lanes() -> set[str]:
+    lanes = {
+        lane.strip()
+        for lane in os.environ.get("SV_DIRECT_PROCESSING_LANES", "").split(",")
+        if lane.strip()
+    }
+    unsupported = lanes - _PROCESSING_LIMIT_ENV.keys()
+    if unsupported:
+        raise ValueError(f"Unsupported direct processing lanes: {', '.join(sorted(unsupported))}")
+    return lanes
+
+
+def processing_max_active(lane: str) -> int:
+    return int(os.environ.get(_PROCESSING_LIMIT_ENV[lane], "1") or 1)
+
+
+def _run_direct_once(
+    runner_id: str,
+    lane: str,
+    shutdown_requested: Callable[[], bool] | None,
+) -> int:
+    from . import worker
+
+    max_active = processing_max_active(lane)
+    if max_active <= 0:
+        return _RUNNER_IDLE
+
+    logger = _setup_logging()
+    raw_types = os.environ.get("SV_WORKER_ONLY_TYPES", "")
+    allowed_types, queue_name = worker._resolve_allowed_types(raw_types, lane, logger)
+    allowed_types = worker._validate_allowed_types(allowed_types, raw_types, logger)
+    if not allowed_types:
+        return _RUNNER_IDLE
+
+    lease_seconds = int(os.environ.get("SV_RUNNER_LEASE_SECONDS", "0") or 0) or int(
+        _RUNNER_TYPES[lane]["default_lease_seconds"]
+    )
+    admission = init_db()
+    try:
+        for slot in range(max_active):
+            if not try_acquire_lease(
+                admission, f"direct_processing:{lane}:{slot}", runner_id, lease_seconds
+            ):
+                continue
+            # Session advisory locks survive commit and release when this connection closes.
+            admission.commit()
+            if shutdown_requested is not None and shutdown_requested():
+                return _RUNNER_IDLE
+            result = worker.run_once(
+                runner_id, allowed_types, queue_name=queue_name, lease_seconds=lease_seconds
+            )
+            return _RUNNER_IDLE if result == worker._RUN_ONCE_IDLE else result
+        return _RUNNER_IDLE
+    finally:
+        admission.close()
 
 
 def _setup_logging() -> logging.Logger:
@@ -133,6 +202,8 @@ def run_once(
 ) -> int:
     if shutdown_requested is not None and shutdown_requested():
         return _RUNNER_IDLE
+    if runner_type in direct_processing_lanes():
+        return _run_direct_once(runner_id, runner_type, shutdown_requested)
     logger = _setup_logging()
     runner_cfg = _RUNNER_TYPES[runner_type]
     conn = init_db()
@@ -228,12 +299,12 @@ def run_loop(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sempervigil-runner")
     parser.add_argument("--runner", required=True, choices=sorted(_RUNNER_TYPES))
-    parser.add_argument("--once", action="store_true", help="Run a single launch job and exit")
+    parser.add_argument("--once", action="store_true", help="Run a single job and exit")
     parser.add_argument(
         "--sleep",
         type=int,
         default=int(os.environ.get("SV_RUNNER_POLL_SECONDS", "5")),
-        help="Sleep seconds between launch job polls",
+        help="Sleep seconds between idle job polls",
     )
     parser.add_argument("--runner-id", default=os.environ.get("HOSTNAME", "runner"))
     return parser
@@ -246,7 +317,7 @@ def main() -> int:
         result = run_once(args.runner_id, args.runner)
         return 0 if result == _RUNNER_IDLE else result
     shutdown_event = threading.Event()
-    if args.runner == "llm_local":
+    if args.runner == "llm_local" or args.runner in direct_processing_lanes():
         signal.signal(signal.SIGTERM, lambda _signum, _frame: shutdown_event.set())
     return run_loop(args.runner_id, args.runner, args.sleep, shutdown_event)
 

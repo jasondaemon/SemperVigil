@@ -214,6 +214,7 @@ SCHEDULE_SETTINGS_KEY = "schedule.settings"
 
 DEFAULT_CVE_SETTINGS: dict[str, Any] = {
     "enabled": True,
+    "kev_enabled": True,
     "schedule_minutes": 60,
     "nvd": {
         "api_base": "https://services.nvd.nist.gov/rest/json/cves/2.0",
@@ -252,6 +253,7 @@ DEFAULT_SCHEDULE_SETTINGS: dict[str, Any] = {
     "timezone": None,
     "tasks": {
         "podcast": {"enabled": False, "time": "08:00", "last_run": None},
+        "illustrations": {"enabled": False},
     },
 }
 
@@ -402,6 +404,8 @@ def validate_cve_settings(cfg: dict[str, Any]) -> list[str]:
             errors.append(f"missing cve.settings.{key}")
     if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
         errors.append("cve.settings.enabled must be a boolean")
+    if "kev_enabled" in cfg and not isinstance(cfg["kev_enabled"], bool):
+        errors.append("cve.settings.kev_enabled must be a boolean")
     if "schedule_minutes" in cfg and not isinstance(cfg["schedule_minutes"], int):
         errors.append("cve.settings.schedule_minutes must be an integer")
     if "retention_days" in cfg and not isinstance(cfg["retention_days"], int):
@@ -492,6 +496,8 @@ def validate_schedule_settings(cfg: dict[str, Any]) -> list[str]:
         enabled = task.get("enabled")
         if enabled is not None and not isinstance(enabled, bool):
             errors.append(f"schedule.settings.tasks.{key}.enabled must be a boolean")
+        if key == "illustrations":
+            continue
         time_val = task.get("time")
         if not isinstance(time_val, str):
             errors.append(f"schedule.settings.tasks.{key}.time must be a string")

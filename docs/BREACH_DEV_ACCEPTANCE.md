@@ -1,0 +1,22 @@
+# Breach intake DEV acceptance
+
+[Implementation issue #47](https://github.com/jasondaemon/SemperVigil/issues/47) follows the [source register](BREACH_NOTICE_SOURCE_REGISTER.md). The review target is the [DEV Admin workspace](https://dev.example.invalid/admin/workspace/). Use the existing DEV database, runner, Admin authorization and outbound policy. Preserve existing DEV and production processing.
+
+## Existing DEV network boundary
+
+The full DEV namespace currently runs the Admin deployment with no resident intake scheduler. Its egress policy permits the internal database, DNS, and OIDC. For real-data review, reuse the existing operator HTTPS and private DEV import pattern documented in the platform repository's `apps/sempervigil-full-dev/ISSUE-44-RESEARCH-RECEIPT.md`. Keep the collector disabled in any environment without the required runtime flag. Do not use a production worker for collection on behalf of DEV.
+
+For the first bounded DEV intake, use the current agency endpoints in the source register. Capture CA's CSV, the detail responses for Maritz `sb24-633907` and Volt `sb24-633769`, and the exact linked PDFs. Capture a small, deterministically ordered window from Delaware `dir6-wx8v` and Washington `sb4j-ca4h`, and the current Vermont summary table. Retain official request and final URLs, retrieval times, content types, sizes, and SHA-256 values. Keep response bodies in private DEV storage or scoped operator staging. Exercise the deployed parsers and storage contract from the existing scheduler-off worker job, with check receipts identifying operator-captured inputs. Repeat the same inputs before verifying changes and failure recovery.
+
+An import receipt verifies real authority content and the DEV parser, storage, and read paths. To verify normal scheduling and live acquisition separately, obtain a scheduler tick with a due source, its admitted collector job, and an authority response from the intended execution path. Record the egress limitation if an approved path for that run is unavailable. Leave the DEV scheduling acceptance open until that evidence exists.
+
+## Run and read back
+
+1. Record the DEV workload and schema baselines and the existing evidence storage binding. Take the normal DEV database backup before rehearsal; test repeat migration on the backed-up representative data. Check that reverting the Admin and intake images leaves ordinary DEV paths usable with additive tables present.
+2. Enable only CA, DE, WA and VT through ordinary scheduled work. Start from small recent windows. Record check/job IDs, authority URLs, counts, last-known cursor, and skipped or blocked sources. Unsupported authorities are visible in the source register, with the specific coverage classification and no due fetch scheduled.
+3. Check a version-pinned California embedded-text PDF and the inspected scanned sample. Verify SHA-256 from the retained bytes, document size and date roles, page-level extraction, and how the UI distinguishes embedded text, partial text, and OCR-needed. A fetch failure has no OCR classification. VT summary-only is not applicable. Read actual DE and WA rows for scoped population counts and report dates.
+4. Repeat the same bounded intake with identical source data and reconcile notice and document counts. Use a controlled DEV fixture for changed bytes under the same authority key, one recoverable fetch error, and one extraction error. Validate separate immutable versions, a retained earlier successful extraction, and no cursor advance on a failed listing.
+5. In authenticated DEV Admin, verify paginated sources and notices, combined filters and count parity, original source links, safe PDF access and page anchored extracted text. Verify that anonymous and read-only MCP access cannot reach Admin controls. Record exact source, build, browser viewport and result.
+6. From Jorge's existing runtime, when idle, verify a native MCP handshake, source listing, notice search, detail and bounded text reads with the dedicated DEV read-only credential. Verify wrong credentials and writer/retry operations fail. Keep the separate existing Research and publication flows intact.
+
+Report per source the numbers of notices, original documents, embedded-text successes, partial text, OCR-needed, extraction failures and fetch failures. Identify distinct denominators so summary-only notices do not distort PDF OCR rates. Record last check, range and any limitations. DEV sampling does not imply authorization for a historical collection or publication.

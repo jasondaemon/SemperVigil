@@ -1,0 +1,5 @@
+mcp==2.2.0
+fastapi==0.165.2
+psycopg[binary]==3.3.9
+# Match the application’s FastAPI/OpenTelemetry compatibility range.
+opentelemetry-api<1.46

@@ -220,7 +220,7 @@ def test_complete_classifies_reasoning_length_zero_output(monkeypatch):
     monkeypatch.setattr(repair_jobs, "configuration",
                         lambda _conn: ({"id": "model", "model_name": "gpt-5.6-sol"},
                                        {"id": "provider", "type": "openai_compatible",
-                                        "base_url": "https://example.invalid"}, "g"))
+                                        "base_url": "https://api.openai.com/v1"}, "g"))
     monkeypatch.setattr(repair_jobs, "load_provider_secret", lambda *_args: "secret")
     monkeypatch.setattr(router, "_http_request", lambda *_args, **_kwargs: {
         "choices": [{"finish_reason": "length",
@@ -242,7 +242,7 @@ def test_complete_does_not_classify_refusal_as_reasoning_length(monkeypatch):
     monkeypatch.setattr(repair_jobs, "configuration",
                         lambda _conn: ({"id": "model", "model_name": "gpt-5.6-sol"},
                                        {"id": "provider", "type": "openai_compatible",
-                                        "base_url": "https://example.invalid"}, "g"))
+                                        "base_url": "https://api.openai.com/v1"}, "g"))
     monkeypatch.setattr(repair_jobs, "load_provider_secret", lambda *_args: "secret")
     monkeypatch.setattr(router, "_http_request", lambda *_args, **_kwargs: {
         "choices": [{"finish_reason": "length",

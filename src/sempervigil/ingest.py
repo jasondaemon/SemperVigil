@@ -280,14 +280,13 @@ def process_source(
             base_url = source.url or source.base_url
             if base_url:
                 tactic_type = "rss" if source_kind == "rss" else "html_index"
-                config = {"feed_url": base_url}
                 tactic = SourceTactic(
                     id=None,
                     source_id=source.id,
                     tactic_type=tactic_type,
                     enabled=True,
                     priority=0,
-                    config=config,
+                    config={"feed_url": base_url},
                     last_success_at=None,
                     last_error_at=None,
                     error_streak=0,
@@ -344,7 +343,8 @@ def process_source(
             if result.accepted_count > 0:
                 break
             continue
-        final_result = result
+        if final_result is None or final_result.status != "ok":
+            final_result = result
 
     if final_result is None:
         final_result = result

@@ -1,0 +1,97 @@
+diff --git a/src/sempervigil/event_attention_api.py b/src/sempervigil/event_attention_api.py
+index 55fd5c3..8af7ddf 100644
+--- a/src/sempervigil/event_attention_api.py
++++ b/src/sempervigil/event_attention_api.py
+@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+ from . import event_attention as attention
+-from . import event_followup
++from . import event_followup, investigation
+ from . import event_followup_editorial as editorial
+ from .event_dev_preview import EventDraft
+
+@@ -29,6 +29,12 @@ class Lease(BaseModel):
+     lease_id: UUID
+
+
++class QueuedArticleRead(Lease):
++    sequence: int = Field(gt=0, le=MAX_SEQUENCE, strict=True)
++    source_version: Digest
++    start: int = Field(default=0, ge=0, lt=investigation.DOCUMENT_CHARS, strict=True)
++
++
+ class Decision(BaseModel):
+     model_config = ConfigDict(extra="forbid")
+     sequence: int = Field(gt=0, le=MAX_SEQUENCE, strict=True)
+@@ -130,6 +136,19 @@ def router(connect):
+         write(attention.release_writer, body.lease_id)
+         return {"released": True}
+
++    @api.post("/work/article/evidence")
++    def queued_article_evidence(body: QueuedArticleRead):
++        if not event_followup.enabled():
++            raise HTTPException(404, "event_evidence_unavailable")
++        with closing(connect()) as conn:
++            conn.execute("SET TRANSACTION READ ONLY")
++            conn.execute("SET LOCAL lock_timeout = '2s'")
++            conn.execute("SET LOCAL statement_timeout = '5s'")
++            result = event_followup.read_queued_article(conn, **body.model_dump())
++        if result is None:
++            raise HTTPException(404, "event_evidence_unavailable")
++        return result
++
+     @api.post("/work/{lane}/dispositions")
+     def acknowledge(lane: Lane, body: Dispositions):
+         sequence = write(attention.acknowledge, lane, cursor=body.cursor,
+diff --git a/src/sempervigil/event_followup.py b/src/sempervigil/event_followup.py
+index 8846d2e..4be129b 100644
+--- a/src/sempervigil/event_followup.py
++++ b/src/sempervigil/event_followup.py
+@@ -8,6 +8,46 @@ import unicodedata
+
+ from . import event_attention, investigation
+
++ARTICLE_EVIDENCE_MAX_BYTES = 12000
++
++
++def read_queued_article(conn, *, lease_id, sequence, source_version, start):
++    """Read one pending Events pin, with lease and provenance checked in one snapshot."""
++    row = conn.execute("""
++        SELECT a.id, a.source_id, a.title, a.original_url, a.meta_json, a.content_text
++        FROM event_attention_items i
++        JOIN event_attention_lanes l ON l.lane = i.lane
++        JOIN event_attention_writer w ON w.singleton AND w.lease_id = %s
++            AND w.expires_at > clock_timestamp()
++        JOIN event_followup_evidence e ON e.id = i.followup_evidence_id
++        JOIN articles a ON a.id = e.article_id
++        WHERE i.lane = 'article' AND i.sequence = %s AND e.source_version = %s
++            AND i.sequence > l.acknowledged AND i.sequence <= l.high_water
++            AND a.has_full_content = 1 AND NULLIF(a.summary_llm, '') IS NOT NULL
++            AND length(a.source_id) <= 128 AND length(a.title) <= 512
++            AND length(a.original_url) <= 2048
++            AND (a.meta_json IS NULL OR length(a.meta_json) <= 8192)
++            AND length(a.content_text) <= %s AND octet_length(a.content_text) <= %s
++        """, (lease_id, sequence, source_version, investigation.DOCUMENT_CHARS,
++              ARTICLE_EVIDENCE_MAX_BYTES)).fetchone()
++    if row is None:
++        return None
++    article_id, source_id, title, url, metadata, content = row
++    if (source_id == "web_enrich" or not investigation._visible_metadata(metadata)
++            or not investigation._text(source_id, 128) or not investigation._text(title, 512)
++            or not investigation._safe_url(url) or not content or not content.strip()):
++        return None
++    snapshot = {"id": article_id, "source_id": source_id, "title": title, "url": url,
++                "content_text": content, "version_schema": "article_text_v1"}
++    if investigation._version(snapshot) != source_version or start >= len(content):
++        return None
++    end = min(start + investigation.PASSAGE_CHARS, len(content))
++    return {"article_id": article_id, "sequence": sequence, "source_id": source_id, "title": title,
++            "url": url, "source_version": source_version, "version_schema": "article_text_v1",
++            "text_basis": "stored_content_text", "offset_unit": "unicode_code_point",
++            "start": start, "end": end, "text": content[start:end],
++            "next_start": end if end < len(content) else None}
++
+
+ SCHEMA = """
+ CREATE TABLE event_followup_watch (

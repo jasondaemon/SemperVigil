@@ -10,10 +10,12 @@ from ..storage import get_article_state_counts_by_source, upsert_tactic
 from ..utils import json_dumps, utc_now_iso
 
 
-def list_sources(conn: Any) -> list[dict[str, Any]]:
+def list_sources(
+    conn: Any, *, limit: int | None = None, offset: int = 0, include_operations: bool = True,
+) -> list[dict[str, Any]]:
     columns = _table_columns(conn, "sources")
-    acquire_map = _active_acquire_jobs(conn)
-    state_counts = get_article_state_counts_by_source(conn)
+    acquire_map = _active_acquire_jobs(conn) if include_operations else {}
+    state_counts = get_article_state_counts_by_source(conn) if include_operations else {}
     select_cols = [
         "id",
         "name",
@@ -34,7 +36,10 @@ def list_sources(conn: Any) -> list[dict[str, Any]]:
         "overrides",
     ]
     cols = [col for col in select_cols if col in columns]
-    cursor = conn.execute(f"SELECT {', '.join(cols)} FROM sources ORDER BY id")
+    sql = f"SELECT {', '.join(cols)} FROM sources ORDER BY id"
+    cursor = conn.execute(sql) if limit is None else conn.execute(
+        sql + " LIMIT %s OFFSET %s", (limit, offset),
+    )
     rows = []
     for row in cursor.fetchall():
         data = dict(zip(cols, row))

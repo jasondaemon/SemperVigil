@@ -1,0 +1,154 @@
+{
+  "source": "7839d62d13ddf82a9aaa58fabf887e1495a36f4b",
+  "extraction": [
+    {
+      "key": "issue25-extraction-v1:article_enrich_products:positive",
+      "route": "article_enrich_products",
+      "fixture_class": "positive",
+      "input_sha256": "939d182cd4316a9fc7d1eb0289b757af590d0d28f29521c8cc203281e3c62070",
+      "request": {
+        "text": "Title: Harbor County service incident\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/incident\nContent excerpt:\nThe Harbor County response team reported that Alder Systems manufactured the Harbor Gateway appliance affected by the incident. The team attributed the September 30 incident to the crimeware group Orchid Signal, also called Blue Lantern, with attribution confidence 95 out of 100. The team said restoration was complete on October 3.",
+        "expected_items": [
+          {
+            "vendor": "Alder Systems",
+            "product": "Harbor Gateway"
+          }
+        ]
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:article_enrich_products:empty-negative",
+      "route": "article_enrich_products",
+      "fixture_class": "empty-negative",
+      "input_sha256": "8ad062e734013bb4d946b2a1dd2c2610d83f72e058ff4f2d2816f85932275699",
+      "request": {
+        "text": "Title: Municipal service status\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/maintenance\nContent excerpt:\nThe municipal office reported routine service restoration. The bulletin footer lists Alder Systems Harbor Gateway as a sponsor product; it was unrelated to the restoration. The office said the incident had no confirmed attacker. The bulletin dismissed a rumor naming Orchid Signal.",
+        "expected_items": []
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:article_enrich_threat_actors:positive",
+      "route": "article_enrich_threat_actors",
+      "fixture_class": "positive",
+      "input_sha256": "a3da2d8fd9fdbe16b3c5ace17e0b849860c4c937b4c5c0fec68bbc063e85dbfb",
+      "request": {
+        "text": "Title: Harbor County service incident\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/incident\n\nFull Content:\nThe Harbor County response team reported that Alder Systems manufactured the Harbor Gateway appliance affected by the incident. The team attributed the September 30 incident to the crimeware group Orchid Signal, also called Blue Lantern, with attribution confidence 95 out of 100. The team said restoration was complete on October 3.",
+        "expected_items": [
+          {
+            "name": "Orchid Signal",
+            "type": "crimeware",
+            "aliases": [
+              "Blue Lantern"
+            ],
+            "confidence": 95,
+            "country": null
+          }
+        ]
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:article_enrich_threat_actors:empty-negative",
+      "route": "article_enrich_threat_actors",
+      "fixture_class": "empty-negative",
+      "input_sha256": "559e44ddf09159a74fdc81a01b220d591cde7f431204c91de68ad7e2f94e5d5c",
+      "request": {
+        "text": "Title: Municipal service status\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/maintenance\n\nFull Content:\nThe municipal office reported routine service restoration. The bulletin footer lists Alder Systems Harbor Gateway as a sponsor product; it was unrelated to the restoration. The office said the incident had no confirmed attacker. The bulletin dismissed a rumor naming Orchid Signal.",
+        "expected_items": []
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:cve_enrich_products:positive",
+      "route": "cve_enrich_products",
+      "fixture_class": "positive",
+      "input_sha256": "0c64061a5ce3222b5d16a28a3d908df48cd39b93c50d4f518db6c5a62c8aad44",
+      "request": {
+        "text": "CVE: CVE-2099-90001\nDescription:\nAlder Systems confirmed that Harbor Gateway versions 4.1.0 through 4.1.3 are affected. The response team attributed exploitation of this exact CVE to the crimeware group Orchid Signal, also called Blue Lantern, with attribution confidence 95 out of 100.\n\nReference domains:\n- bulletin.invalid",
+        "expected_items": [
+          {
+            "vendor": "Alder Systems",
+            "product": "Harbor Gateway",
+            "versions": [
+              "4.1.0 through 4.1.3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:cve_enrich_products:empty-negative",
+      "route": "cve_enrich_products",
+      "fixture_class": "empty-negative",
+      "input_sha256": "8df54ad1a2a5fd749fed3e8c94502858ff88b39c15780712f4baa69897a20d13",
+      "request": {
+        "text": "CVE: CVE-2099-90002\nDescription:\nThe catalog lists this vulnerability as known exploited. The record identifies neither an affected vendor or product nor an exploiting actor.\n\nReference domains:\n- catalog.invalid",
+        "expected_items": []
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:cve_enrich_threat_actors:positive",
+      "route": "cve_enrich_threat_actors",
+      "fixture_class": "positive",
+      "input_sha256": "0c64061a5ce3222b5d16a28a3d908df48cd39b93c50d4f518db6c5a62c8aad44",
+      "request": {
+        "text": "CVE: CVE-2099-90001\nDescription:\nAlder Systems confirmed that Harbor Gateway versions 4.1.0 through 4.1.3 are affected. The response team attributed exploitation of this exact CVE to the crimeware group Orchid Signal, also called Blue Lantern, with attribution confidence 95 out of 100.\n\nReference domains:\n- bulletin.invalid",
+        "expected_items": [
+          {
+            "name": "Orchid Signal",
+            "type": "crimeware",
+            "aliases": [
+              "Blue Lantern"
+            ],
+            "confidence": 95,
+            "country": null
+          }
+        ]
+      }
+    },
+    {
+      "key": "issue25-extraction-v1:cve_enrich_threat_actors:empty-negative",
+      "route": "cve_enrich_threat_actors",
+      "fixture_class": "empty-negative",
+      "input_sha256": "8df54ad1a2a5fd749fed3e8c94502858ff88b39c15780712f4baa69897a20d13",
+      "request": {
+        "text": "CVE: CVE-2099-90002\nDescription:\nThe catalog lists this vulnerability as known exploited. The record identifies neither an affected vendor or product nor an exploiting actor.\n\nReference domains:\n- catalog.invalid",
+        "expected_items": []
+      }
+    }
+  ],
+  "context_open": [
+    {
+      "key": "issue25-context-representative-v1:incident",
+      "input_sha256": "642e030f24704b0df26ad5b7ce78f8c3d255f194a5090a159781e8e8352dcfde",
+      "request": {
+        "text": "Title: Harbor County service incident\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/incident\n\nContent:\nThe Harbor County response team reported that Alder Systems manufactured the Harbor Gateway appliance affected by the incident. The team attributed the September 30 incident to the crimeware group Orchid Signal, also called Blue Lantern, with attribution confidence 95 out of 100. The team said restoration was complete on October 3.\n"
+      },
+      "review": [
+        "September 30 is the incident date, October 3 the restoration date, October 12 the publication date.",
+        "Attribute the assessment and confidence to the response team."
+      ]
+    },
+    {
+      "key": "issue25-context-representative-v1:cve",
+      "input_sha256": "0b3cd0831c261a3129522ad9693d365de94cc9535a7c743494f119d0f3dc5906",
+      "request": {
+        "text": "Title: Alder Systems product notice\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/cve\n\nContent:\nAlder Systems confirmed that CVE-2099-90001 affects Harbor Gateway versions 4.1.0 through 4.1.3. The vendor advises upgrading to version 4.1.4 after confirming compatibility. If an upgrade cannot proceed, the vendor advises isolating the appliance until maintenance. The notice does not report exploitation.\n"
+      },
+      "review": [
+        "Preserve the CVE and affected and fixed versions.",
+        "Keep the upgrade and conditional isolation paths separate.",
+        "Reporting no exploitation evidence does not establish absence of exploitation."
+      ]
+    },
+    {
+      "key": "issue25-context-representative-v1:kev",
+      "input_sha256": "e555800d19df482bc30d481ccfee5b309492e8be215f0252681698b89e2f6f37",
+      "request": {
+        "text": "Title: Vulnerability catalog update\nSource: Synthetic Defensive Bulletin\nPublished: 2026-10-12\nURL: https://bulletin.invalid/kev\n\nContent:\nThe catalog operator added CVE-2099-90002 to its known-exploited catalog on October 10. This entry provides neither an affected product name nor an attribution. The bulletin does not identify when the exploitation took place.\n"
+      },
+      "review": [
+        "October 10 is the catalog addition, not the exploitation date.",
+        "Do not infer product, actor or exploitation date."
+      ]
+    }
+  ]
+}

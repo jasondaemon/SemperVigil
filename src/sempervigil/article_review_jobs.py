@@ -1,15 +1,15 @@
 """Operator-only stored-article comparison. No article, event or build writes."""
-import json
 import os
 import time
 
 from . import article_evidence as evidence
 from .investigation import _version
-from .services.ai_service import get_active_profile_for_stage, get_model, get_provider, load_provider_secret
+from . import private_review_transport as transport
+from .services.ai_service import get_active_profile_for_stage, get_model, get_profile, get_provider
 from .storage import enqueue_job, get_article_by_id, insert_llm_run, update_job_result
 
 JOB_TYPE = "article_review_private"
-PARAMS = {"temperature": 0, "max_tokens": 2048}
+MAX_TOKENS = 2048
 
 
 def require_enabled() -> None:
@@ -18,18 +18,21 @@ def require_enabled() -> None:
 
 
 def configuration(conn) -> tuple[dict, dict, dict, str]:
-    profile = get_active_profile_for_stage(conn, "article_context_pack")
+    profile_id = os.environ.get("SV_PRIVATE_ARTICLE_CONTEXT_PROFILE_ID", "").strip()
+    if profile_id:
+        profile = get_profile(conn, profile_id)
+        if profile and not profile.get("is_enabled"):
+            profile = None
+    else:
+        profile = get_active_profile_for_stage(conn, "article_context_pack")
     if isinstance(profile, tuple):
         profile = profile[0]
     if not profile:
         raise ValueError("article_review_profile_missing")
     model = get_model(conn, profile["primary_model_id"]) or {}
     provider = get_provider(conn, profile["primary_provider_id"]) or {}
-    if (not str(model.get("model_name", "")).startswith("ollama/")
-            or provider.get("type") not in {"openai_compatible", "ollama_native"}
-            or not provider.get("base_url")):
-        raise ValueError("article_review_requires_existing_local_model")
-    version = _version({"workflow": evidence.WORKFLOW, "params": PARAMS,
+    transport.require_configuration(profile, model, provider)
+    version = _version({"workflow": evidence.WORKFLOW, "max_completion_tokens": MAX_TOKENS,
         "profile": profile["id"], "model": model["id"], "model_name": model["model_name"],
         "provider": provider["id"], "base_url": provider["base_url"],
         "timeout_s": provider.get("timeout_s"),
@@ -70,27 +73,18 @@ def submit(conn, article_ids: list[int]) -> str:
 
 def complete(conn, job_id: str, request: dict) -> str:
     """One provider attempt, no router repair/fallback. Only called inside the LLM job."""
-    from .llm.router import _call_ollama_native, _http_request, _auth_headers, _join_url, _read_openai
     require_enabled()
-    profile, model, provider, generation = configuration(conn)
+    _, model, provider, generation = configuration(conn)
     if generation != request["generation_version"]:
         raise ValueError("article_review_configuration_changed")
-    secret = load_provider_secret(conn, provider["id"])
-    payload = {"model": model["model_name"], **PARAMS,
-        "messages": [{"role": "system", "content": request["system"]},
-                     {"role": "user", "content": request["input"]}],
-        "response_format": {"type": "json_schema", "json_schema": {
-            "name": "article_" + request["phase"], "strict": True, "schema": request["schema"]}}}
     started, raw, error = time.monotonic(), "", None
     try:
-        context = {"stage": JOB_TYPE, "job_id": job_id}
-        if provider["type"] == "ollama_native":
-            raw = _call_ollama_native(
-                provider["base_url"], model["model_name"], payload["messages"], PARAMS,
-                provider, context=context, response_format=payload["response_format"])
-        else:
-            raw = _read_openai(_http_request("POST", _join_url(provider["base_url"], "/chat/completions"),
-                _auth_headers(provider["type"], secret), payload, provider, context=context))
+        raw = transport.complete(
+            conn, job_id=job_id, stage=JOB_TYPE, model=model, provider=provider,
+            system=request["system"], text=request["input"], max_tokens=MAX_TOKENS,
+            response_format={"type": "json_schema", "json_schema": {
+                "name": "article_" + request["phase"], "strict": True, "schema": request["schema"]}},
+        )
         if configuration(conn)[3] != generation:
             raise ValueError("article_review_configuration_changed")
         return raw

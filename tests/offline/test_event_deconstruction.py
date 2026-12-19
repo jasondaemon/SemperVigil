@@ -10,7 +10,7 @@ from sempervigil.services import ai_service
 from sempervigil.llm import router
 from test_event_review import database, get_packet, resign
 from test_event_scope import proposal
-from test_event_assessment import configured
+from test_event_assessment import completion_response, configured
 
 pytestmark = pytest.mark.offline
 
@@ -184,8 +184,8 @@ def test_real_private_dispatch_and_existing_artifact_reader(monkeypatch, databas
     monkeypatch.setenv("SV_DB_URL", "unused")
     monkeypatch.setattr(ai_service, "get_prompt", lambda *a: {
         "system_template": draft.SYSTEM_PROMPT, "user_template": "{{input}}"})
-    model = Mock(return_value={"parsed": response(packet), "schema_valid": True})
-    monkeypatch.setattr(worker, "run_profile", model)
+    model = Mock(return_value=completion_response(response(packet)))
+    monkeypatch.setattr(router, "_http_request", model)
     monkeypatch.setattr(jobs, "snapshot", lambda *a, **k: packet)
     monkeypatch.setattr(worker, "_log_job_claimed", lambda *a: None)
     monkeypatch.setattr(worker, "is_job_canceled", lambda *a: False)
@@ -196,7 +196,8 @@ def test_real_private_dispatch_and_existing_artifact_reader(monkeypatch, databas
     job = SimpleNamespace(id="draft-job", job_type=jobs.JOB_TYPE, payload=payload)
     result = worker.run_claimed_job(None, None, job, logging.getLogger("test"))
     model.assert_called_once()
-    assert model.call_args.args[1] == "deconstruction-profile"
+    sent = model.call_args.args[3]
+    assert sent["response_format"] == draft.response_format(packet["documents"][0]["text"])
     job.status, job.result = "succeeded", result
     assert b"Attack progression" in jobs.read_artifact(job)
     assert result["deconstruction"]["claims"] == 1

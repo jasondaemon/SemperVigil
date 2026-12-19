@@ -245,6 +245,46 @@ def artifact_root() -> Path:
     return root
 
 
+def model_profile_key(payload: dict) -> str:
+    if payload.get("audit_source") is not None:
+        return "SV_EVENT_CLAIM_SUPPORT_PROFILE_ID"
+    if payload.get("deconstruct"):
+        return "SV_EVENT_DECONSTRUCTION_PROFILE_ID"
+    if payload.get("paired"):
+        return "SV_EVENT_REVIEW_PAIR_PROFILE_ID"
+    if "scope" in payload:
+        return "SV_EVENT_REVIEW_SCOPE_PROFILE_ID"
+    return "SV_EVENT_REVIEW_PROFILE_ID"
+
+
+def model_completion(conn, *, job_id: str, model: dict, provider: dict, system: str,
+                     text: str, max_tokens: int, max_input_bytes: int, paired: bool,
+                     deconstruct: bool, support: bool) -> str:
+    from . import event_assessment, private_review_transport
+
+    if type(text) is not str or len((system + text).encode()) > max_input_bytes:
+        raise ValueError("private_review_input_over_budget")
+    data = json.loads(text)
+    if support:
+        from .event_claim_support import DIMENSIONS, response_format
+        if data.get("phase") not in DIMENSIONS:
+            raise ValueError("unsupported_private_support_format")
+        format_spec = response_format()
+    elif deconstruct:
+        from .event_deconstruction import response_format
+        source = data["source"]["text"]
+        if type(source) is not str or not 0 < len(source) <= 32000:
+            raise ValueError("unsupported_private_deconstruction_format")
+        format_spec = response_format(source)
+    else:
+        format_spec = event_assessment.response_format(data.get("required_ids"), paired=paired)
+
+    return private_review_transport.complete(
+        conn, job_id=job_id, stage=JOB_TYPE, model=model, provider=provider,
+        system=system, text=text, response_format=format_spec, max_tokens=max_tokens,
+    )
+
+
 def run(payload: dict, *, complete=None) -> dict:
     if not enabled():
         return {"status": "skipped", "reason": "private_review_disabled", "public_eligible": False}

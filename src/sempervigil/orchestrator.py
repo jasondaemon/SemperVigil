@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import (
@@ -17,6 +18,7 @@ from .config import (
     set_schedule_settings,
 )
 from .fsinit import build_default_paths, ensure_runtime_dirs, set_umask_from_env
+from .runner import direct_processing_lanes, processing_max_active
 from .storage import (
     backfill_job_queue_names,
     claim_next_job,
@@ -27,6 +29,7 @@ from .storage import (
     fail_job,
     get_build_state,
     get_queue_stats,
+    get_setting,
     has_pending_job,
     init_db,
     release_lease,
@@ -130,10 +133,31 @@ def _tick_scheduled_jobs(conn, logger: logging.Logger) -> int:
     return enqueued
 
 
+def _tick_illustrations(conn, logger: logging.Logger) -> None:
+    if os.environ.get("SV_ORCH_ILLUSTRATIONS_ENABLED") != "1":
+        return
+    try:
+        task = get_schedule_settings(conn)["tasks"].get("illustrations", {})
+        if not task.get("enabled"):
+            return
+        from .article_illustration import enqueue_current
+
+        job_id = enqueue_current(conn)
+        if job_id:
+            log_event(logger, logging.INFO, "scheduled_illustration_enqueued", job_id=job_id)
+    except Exception as exc:
+        # A missing feed mount or broken image setting must not stop other scheduled lanes.
+        conn.rollback()
+        log_event(logger, logging.ERROR, "scheduled_illustration_failed", error_type=type(exc).__name__)
+
+
 def _tick_build_admission(conn, config, logger: logging.Logger) -> int:
     state = get_build_state(conn)
     if not state.get("dirty"):
-        return 0
+        if os.getenv("SV_EDITORIAL_SCHEDULING_ENABLED") != "1" or not conn.execute(
+                "SELECT 1 FROM editorial_scheduled_build_ready LIMIT 1").fetchone():
+            return 0
+        state = {"reasons": ["scheduled_editorial_due"]}
     if has_pending_job(conn, "build_site"):
         return 0
     reason = None
@@ -187,14 +211,14 @@ def _launch_policy() -> dict[str, dict[str, int]]:
             ),
         },
         "llm_local": {
-            "max_active": int(os.environ.get("SV_LLM_MAX_ACTIVE", "1") or 1),
+            "max_active": processing_max_active("llm_local"),
             "max_jobs": int(os.environ.get("SV_LLM_LAUNCH_MAX_JOBS", "3") or 3),
             "max_runtime_seconds": int(
                 os.environ.get("SV_LLM_LAUNCH_MAX_RUNTIME_SECONDS", "1500") or 1500
             ),
         },
         "openai": {
-            "max_active": int(os.environ.get("SV_OPENAI_MAX_ACTIVE", "1") or 1),
+            "max_active": processing_max_active("openai"),
             "max_jobs": int(os.environ.get("SV_OPENAI_LAUNCH_MAX_JOBS", "2") or 2),
             "max_runtime_seconds": int(
                 os.environ.get("SV_OPENAI_LAUNCH_MAX_RUNTIME_SECONDS", "1200") or 1200
@@ -261,6 +285,7 @@ def _enqueue_launch_job(
 
 
 def _tick_runner_launches(conn, logger: logging.Logger) -> int:
+    direct_lanes = direct_processing_lanes()
     queues = _queue_summary(conn)
     policy = _launch_policy()
     launched = 0
@@ -278,6 +303,8 @@ def _tick_runner_launches(conn, logger: logging.Logger) -> int:
         launched += 1
 
     for queue_name in ("llm_local", "openai"):
+        if queue_name in direct_lanes:
+            continue
         queued = int(queues.get(queue_name, {}).get("queued", 0))
         active = count_pending_jobs(conn, _RUNNER_LAUNCH_TYPES[queue_name])
         if queued <= 0 or active >= int(policy[queue_name]["max_active"]):
@@ -363,6 +390,20 @@ def _drain_discovery_queue(
                 result = _handle_ingest_due_sources(conn, logger)
             elif job.job_type == "cve_sync":
                 result = _handle_cve_sync(conn, config, logger, job.payload)
+            elif job.job_type == "research_arxiv_discover":
+                from .research_arxiv_discovery import run_discovery
+
+                result = run_discovery(
+                    conn, datetime.now(timezone.utc),
+                    Path(config.paths.data_dir) / ".arxiv-request.lock",
+                )
+            elif job.job_type == "research_arxiv_acquire":
+                from .research_arxiv_acquisition import acquire_one
+
+                result = acquire_one(
+                    conn, datetime.now(timezone.utc),
+                    Path(config.paths.data_dir) / ".arxiv-request.lock",
+                )
             else:
                 raise RuntimeError(f"unsupported_discovery_job:{job.job_type}")
             complete_job(conn, job.id, result)
@@ -412,8 +453,34 @@ def run_once(orchestrator_id: str) -> int:
             build_default_paths(config.paths.data_dir, config.paths.output_dir, config.paths.logs_dir)
         )
         scheduled = _tick_scheduled_jobs(conn, logger)
+        if os.getenv("SV_ORCH_BREACH_INTAKE_ENABLED") == "1":
+            from .breach_schedule import enqueue_due as enqueue_due_breach_checks
+
+            scheduled += enqueue_due_breach_checks(conn, logger)
+        else:
+            from .breach_jobs import enqueue_due as enqueue_due_dev_breach_checks
+
+            scheduled += len(enqueue_due_dev_breach_checks(conn))
+        _tick_illustrations(conn, logger)
+        if os.getenv("SV_PODCAST_PUBLICATION_ENABLED") == "1":
+            from .podcast_site import tick
+
+            try:
+                with conn.transaction():
+                    tick(conn, Path(os.environ["SV_PODCAST_STATIC_ROOT"]),
+                         Path(os.environ["SV_PODCAST_ART_ROOT"]),
+                         os.getenv("SV_PODCAST_CONTACT_EMAIL", ""))
+            except Exception:
+                logger.exception("Podcast publication failed")
         _maybe_enqueue_ingest_due_sources(conn, logger)
         _maybe_enqueue_cve_sync(conn, logger)
+        from .research_arxiv_discovery import enqueue_due as enqueue_arxiv_due
+        enqueue_arxiv_due(conn, datetime.now(timezone.utc))
+        from .research_arxiv_acquisition import enqueue_acquisition
+        enqueue_acquisition(conn, datetime.now(timezone.utc))
+        from .research_editorial import auto_publish_ready
+        if (published_research := auto_publish_ready(conn, datetime.now(timezone.utc))) is not None:
+            log_event(logger, logging.INFO, "research_auto_published", **published_research)
         discovery_jobs = _drain_discovery_queue(
             conn,
             config,

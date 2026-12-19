@@ -42,6 +42,17 @@ def test_event_research_articles_do_not_dirty_public_feed_days(query_case):
     assert "COALESCE(b.source_id, '') NOT IN ('web_enrich')" in sql
 
 
+def test_verified_metadata_receipts_and_current_revision_change_the_day_fingerprint(query_case, monkeypatch):
+    monkeypatch.setattr(inventory, "_table_columns", lambda _, table:
+                        (*inventory.ARTICLE_FIELDS, "content_text")
+                        if table == "articles" else inventory.CVE_FIELDS)
+    sql, _ = inventory.feed_inventory_query(query_case)
+    assert "'verified_metadata'" in sql
+    assert "m.key='inference.article_metadata_published.' || b.owner::text" in sql
+    assert "i.route_key='article_metadata' AND i.revision_id IS NOT NULL" in sql
+    assert "i.revision_id, i.generation, m.value, m.updated_at, md5(a.content_text)" in sql
+
+
 def test_missing_brief_day_uses_application_timezone(query_case, monkeypatch):
     monkeypatch.setenv("SV_APP_TIMEZONE", "America/New_York")
     query_case.execute.return_value.fetchall.return_value = [(7, "2026-09-09T01:00:00Z")]

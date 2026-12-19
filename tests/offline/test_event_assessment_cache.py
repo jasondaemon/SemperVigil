@@ -103,10 +103,12 @@ def test_profile_guard_still_runs_before_reuse_identity(monkeypatch):
 
 def test_configuration_change_during_inference_cannot_be_cached(monkeypatch):
     profile = configured(monkeypatch)
+    from sempervigil import event_review_jobs
+
     def infer(*args, **kwargs):
         profile["params"]["max_tokens"] = 512
-        return {"decisions": []}
-    monkeypatch.setattr(worker, "run_profile", infer)
+        return '{"decisions": []}'
+    monkeypatch.setattr(event_review_jobs, "model_completion", infer)
     run = worker._private_review_completion(None, SimpleNamespace(id="test"), None)
     with pytest.raises(ValueError, match="configuration_changed"):
         run("input")

@@ -1,0 +1,14 @@
+diff --git a/src/sempervigil/breach_gateway.py b/src/sempervigil/breach_gateway.py
+index d551a40..975457f 100644
+--- a/src/sempervigil/breach_gateway.py
++++ b/src/sempervigil/breach_gateway.py
+@@ -23,7 +23,8 @@ MAX_REQUEST = 4096
+ MAX_RESULT = 4 * ((MAX_BYTES + 2) // 3) + 8192
+ TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+ LISTINGS = {
+-    "ca": {("html", adapters.CA_LIST), ("csv", adapters.CA_CSV)},
++    "ca": {("html", adapters.CA_LIST), ("csv", adapters.CA_CSV)}
++          | {("html", f"{adapters.CA_LIST}?page={page}") for page in range(1, 4)},
+     "de": {("json", adapters.socrata_listing_url("de", limit)) for limit in range(1, adapters.MAX_REPORTS_PER_CHECK + 1)},
+     "wa": {("json", adapters.socrata_listing_url("wa", limit)) for limit in range(1, adapters.MAX_REPORTS_PER_CHECK + 1)}
+           | {("html", adapters.WA_DIRECTORY)},

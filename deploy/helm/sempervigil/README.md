@@ -23,4 +23,18 @@ The chart expects published container images for:
 - `ghcr.io/<owner>/sempervigil-ingest`
 - `ghcr.io/<owner>/sempervigil-builder`
 
+The existing Forgejo `package-ingest.yml` dispatch accepts an exact, CI-green
+`source_sha` and optional `image_kind` (`ingest` by default, or `builder`). It
+publishes to the matching private Forgejo registry repository and reports a
+verified digest and source revision. Builder packaging checks the Hugo version
+and runs the article feed serializer without network access. Building an image
+does not change a deployed workload.
+
+For an image-delivery migration, record the currently running image IDs and
+their source, then verify the candidate's runtime configuration, output parity,
+and registry pull on each eligible node. Pin the reviewed digest in both the
+main and applicable init container references, keeping the old image available
+for rollback. A freshly built builder is a separate candidate from a retained
+overlay image; validate publication parity before switching between them.
+
 A GitHub Actions workflow is provided at `.github/workflows/container-images.yml` to build and publish those images to GHCR on pushes to `main` and on version tags.

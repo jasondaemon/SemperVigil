@@ -11,7 +11,8 @@ from sempervigil.storage import init_db
 from sempervigil.worker import _job_context_fields
 
 
-def test_llm_job_context_includes_profile_provider_and_model():
+def test_llm_job_context_includes_profile_provider_and_model(monkeypatch):
+    monkeypatch.delenv("SV_INFERENCE_REVISIONS_ENABLED", raising=False)
     conn = init_db()
     provider = create_provider(
         conn,
@@ -45,7 +46,7 @@ def test_llm_job_context_includes_profile_provider_and_model():
             "prompt_id": prompt["id"],
         },
     )
-    set_pipeline_routing(conn, "summarize_article_llm", profile["id"])
+    set_pipeline_routing(conn, "summarize_article", profile["id"])
 
     job = SimpleNamespace(
         id="job_123",

@@ -288,7 +288,7 @@ def _extract_trafilatura(html: str) -> str:
 def _extract_jsonld_article_body(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     bodies: list[str] = []
-    for script in soup.find_all("script", type=re.compile(r"application/ld\\+json", re.I)):
+    for script in soup.find_all("script", type=re.compile(r"^application/ld\+json(?:\s*;.*)?$", re.I)):
         raw = script.string or script.get_text()
         if not raw:
             continue
@@ -334,15 +334,21 @@ def _extract_css_selectors(
     if not include_selectors:
         return ""
     chunks: list[str] = []
+    seen_text_nodes: set[int] = set()
     for selector in include_selectors:
         try:
             nodes = soup.select(selector)
         except Exception:  # noqa: BLE001
             continue
         for node in nodes:
-            text = node.get_text(" ", strip=True)
-            if text:
-                chunks.append(text)
+            for text_node in node.strings:
+                identity = id(text_node)
+                if identity in seen_text_nodes:
+                    continue
+                seen_text_nodes.add(identity)
+                text = text_node.strip()
+                if text:
+                    chunks.append(text)
     return _normalize_text(" ".join(chunks))
 
 

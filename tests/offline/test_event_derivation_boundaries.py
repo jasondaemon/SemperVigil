@@ -238,7 +238,7 @@ def test_validated_research_source_can_confirm_and_enroll_draft(monkeypatch):
         "source_version": "v1", "content_text": "Example disclosed an intrusion.",
         "published_at": "2026-09-30",
     })
-    monkeypatch.setattr(worker, "_event_source_validator_version", lambda *_: "validator-v1")
+    monkeypatch.setattr(worker, "_event_source_validator_version", lambda *_, **__: "validator-v1")
     monkeypatch.setattr(worker, "get_event_relevance_receipt", lambda *_: None)
     monkeypatch.setattr(worker, "_validate_event_source_with_llm", lambda *_, **__: ({
         "related": True, "confidence": 0.93, "validator": "llm",

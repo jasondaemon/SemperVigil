@@ -1,0 +1,250 @@
+"""Check audible story separation and segment-only cue selection."""
+import importlib.util
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[2] / 'deploy/podcast/anvil-job.py'
+spec = importlib.util.spec_from_file_location('podcast_job', path)
+job = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(job)
+review_spec = importlib.util.spec_from_file_location("podcast_review", path.with_name("automation.py"))
+review = importlib.util.module_from_spec(review_spec)
+review_spec.loader.exec_module(review)
+
+
+class BoundaryTests(unittest.TestCase):
+    def test_private_preview_applies_show_pronunciation_without_rewriting_source(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "script.txt"
+            script.write_text("Redis issued an update.")
+            bundle = root / "bundle.json"
+            bundle.write_text(json.dumps({
+                "status": "private_preview_cleared",
+                "review_run": "test-review",
+                "script_sha256": sha256(script.read_bytes()).hexdigest(),
+                "episode_id": "test-episode",
+                "edition": "test-edition",
+                "turns": [{
+                    "speaker": "jason", "text": script.read_text(), "direction": "Read clearly.",
+                    "pronunciations": {"rEDIS": "RED iss", "Asterinas": "asterinas"},
+                }],
+            }))
+            requests = [{"voices": [{"name": "Jason", "id": "profile"}]}, {"id": "test-job"}]
+            with patch.object(job, "tool", side_effect=requests) as tool:
+                job.submit(object(), bundle, script, path.with_name("theme.json"))
+            turn = tool.call_args.args[2]["sections"][0]
+            self.assertEqual(turn["text"], "Redis issued an update.")
+            self.assertEqual(turn["pronunciations"]["Redis"], "reddiss")
+            self.assertEqual(turn["pronunciations"]["Asterinas"], "asterinas")
+            self.assertNotIn("rEDIS", turn["pronunciations"])
+
+    def test_rubric_excludes_cues_from_speaker_count(self):
+        solo = [{"voice": None, "cues": "Intro"}, {"voice": "jason", "text": "Here is the outlook."}]
+        panel = [*solo, {"voice": "jorge", "text": "Here is what the report supports."}]
+        self.assertEqual(review.delivery_rubric({"segments": solo}), review.SOLO_REVIEW)
+        self.assertEqual(review.delivery_rubric({"segments": panel}), review.PANEL_REVIEW)
+        atlas_panel = [*panel, {"voice": "atlas", "text": "Welcome to Agent Roundtable."}]
+        self.assertIn(review.ROUNDTABLE_PRIMER_REVIEW, review.delivery_rubric({"segments": atlas_panel}))
+
+    def test_focused_review_uses_approved_baseline_for_small_changes(self):
+        turns = [{"kind": "narration", "voice": "jason", "text": f"Turn {n}."} for n in range(1, 6)]
+        baseline = {"title": "Daily Edition - Test", "segments": turns}
+        revised = {"title": baseline["title"], "segments": [dict(turn) for turn in turns]}
+        revised["segments"][3]["text"] = "Corrected fourth turn."
+        episode = {"script": revised, "review_baseline": {
+            "revision": "approved", "script": baseline, "recent_holds": ["Verify the fourth turn."],
+        }}
+        scope = review.focused_review_input(episode)
+        self.assertEqual(scope["approved_revision"], "approved")
+        self.assertEqual([change["spoken_turn"] for change in scope["changes"]], [4])
+        self.assertEqual([item["segment"] for item in scope["unchanged_neighbors"]], [3, 5])
+        self.assertEqual(scope["recent_holds"], ["Verify the fourth turn."])
+        revised["segments"][1]["text"] = "New opening."
+        self.assertIsNone(review.focused_review_input(episode))
+
+    def test_markers_only_affect_the_preceding_turn(self):
+        segments = [{'text': 'Opening'}, {'text': 'Story one', 'performance': '[story_start] Clear'},
+                    {'text': 'Continued'}, {'text': 'Consumer', 'performance': '[segment_start]'},
+                    {'text': 'Story two', 'performance': '[story_start] Clear'}]
+        policy = {'segment_transitions': ['a' * 32, 'b' * 32]}
+        def apply():
+            sections = [{'text': s['text'], 'performance': {'context': s.get('performance', '')}}
+                        for s in segments]
+            job.apply_boundaries(sections, segments, policy, 'episode-one')
+            return sections
+        sections = apply()
+        self.assertEqual(sections, apply())
+        self.assertEqual(sections[0]['pause_ms'], 1400)
+        self.assertNotIn('cue_after', sections[0])
+        self.assertNotIn('pause_ms', sections[1])
+        self.assertIn(sections[2]['cue_after'], policy['segment_transitions'])
+        self.assertEqual(sections[3]['pause_ms'], 1400)
+        self.assertNotIn('cue_after', sections[3])
+        self.assertNotIn('performance', sections[3])
+        self.assertEqual(sections[2]['pause_ms'], 250)
+        self.assertEqual(sections[4]['performance']['context'], 'Clear')
+
+    def test_audio_recovery_targets_clipping_and_real_transcript_edits(self):
+        expected = ["The PHP API is ready.", "Correct the setting.", "Close the review."]
+        dialogue = {"recognized_text": "The P H P A P I is ready. Check the setting. Close the review.",
+                    "turns": [{}, {}, {"raw_clipped_samples": 1}]}
+        validation = {"raw_clipped_samples": 1, "long_silence_warning": False}
+        theme = path.with_name("theme.json")
+        first = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 0}, theme)
+        self.assertEqual((first["action"], first["turns"]), ("repair", [2, 3]))
+        exhausted = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 3}, theme)
+        self.assertEqual((exhausted["action"], exhausted["wording_turns"]), ("wording", [2, 3]))
+        self.assertIn("turns 3", exhausted["quality_notes"])
+        self.assertEqual([edit["turns"] for edit in exhausted["wording_edits"]], [[2]])
+        with self.assertRaisesRegex(ValueError, "blocked publication"):
+            job.audio_recovery(expected, dialogue, validation,
+                               {"audio_repair_attempts": 3, "audio_wording_attempts": 5}, theme)
+
+    def test_widespread_transcript_differences_try_audio_repair_before_wording(self):
+        expected = ["Our cat looked outside.", "The small bell rang.", "A bright flag moved."]
+        dialogue = {"recognized_text": "Our dog looked outside. The small horn rang. A bright kite moved.",
+                    "turns": [{}, {}, {}]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        theme = path.with_name("theme.json")
+        for attempts in (0, 1):
+            result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": attempts}, theme)
+            self.assertEqual((result["action"], result["turns"]), ("repair", [1, 2, 3]))
+        result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2}, theme)
+        self.assertEqual((result["action"], result["wording_turns"]), ("wording", [1, 2, 3]))
+
+    def test_audio_recovery_checks_formatting_and_missing_recognition(self):
+        theme = path.with_name("theme.json")
+        expected = ["Node dot J S and P H P F P M need the patch. Use 9.4.0.33."]
+        valid = {"recognized_text": "Node.js and PHP FPM need the patch. Use 9.4.0.33.", "turns": [{}]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        self.assertIsNone(job.audio_recovery(expected, valid, validation, {}, theme))
+        different_version = dict(valid, recognized_text=valid["recognized_text"].replace(".33", ".34"))
+        self.assertEqual(job.audio_recovery(expected, different_version, validation, {}, theme)["turns"], [1])
+        missing = dict(valid, recognized_text=None)
+        self.assertEqual(job.audio_recovery(expected, missing, validation, {}, theme)["action"], "repair")
+        with self.assertRaisesRegex(ValueError, "no usable recognition"):
+            job.audio_recovery(expected, missing, validation, {"audio_repair_attempts": 2}, theme)
+        silence = dict(validation, long_silence_warning=True, longest_quiet_seconds=13)
+        self.assertEqual(job.audio_recovery(expected, valid, silence, {}, theme)["action"], "repair")
+
+    def test_worker_resumes_interruption_and_reports_terminal_failure(self):
+        production = {"anvil_job_id": "job", "checkpoint_resume_attempts": 0}
+        episode = {"id": "episode", "current_revision": "rev", "production": production}
+        interruption = {"status": "interrupted"}
+        inference_failure = {"status": "failed", "error_code": "inference_failed"}
+        for status in (interruption, inference_failure):
+            with (self.subTest(status=status),
+                  patch.object(review, "api", return_value={"checkpoint_resume_attempts": 1}) as api,
+                  patch.object(review, "anvil", side_effect=[status, {"status": "queued"}]) as anvil):
+                self.assertIsNone(review.audio(episode))
+                api.assert_called_once_with("audio", "episode/production", {
+                    "revision": "rev", "anvil_job_id": "job", "reserve_checkpoint_resume": True,
+                })
+                anvil.assert_called_with("resume", "job")
+
+        production["checkpoint_resume_attempts"] = 2
+        with (patch.object(review, "api") as api,
+              patch.object(review, "anvil", return_value=inference_failure) as anvil):
+            problem = review.audio(episode)
+            anvil.assert_called_once_with("status", "job")
+            self.assertIn("requires attention", problem)
+            self.assertIn("after two checkpoint retries", api.call_args.args[2]["error"])
+
+    def test_worker_routes_overlong_episodes_back_to_maya(self):
+        episode = {"id": "episode", "current_revision": "rev", "production": {"anvil_job_id": "job"},
+                   "script": {"segments": [{"kind": "intro_music"}, {"text": "Opening."}, {"text": "End."}]}}
+        with (patch.object(review, "api") as api,
+              patch.object(review, "anvil", return_value={"status": "failed",
+                                                        "message": "The raw episode exceeds 25 minutes."})):
+            self.assertIsNone(review.audio(episode))
+            notes = api.call_args.args[2]["audio_wording_notes"]
+            self.assertIn("1, 2", notes)
+            self.assertIn("Shorten the script", notes)
+
+    def test_temporary_dns_failure_keeps_active_render_in_queue(self):
+        episode = {"id": "episode", "current_revision": "rev", "production": {"anvil_job_id": "job"}}
+        with (patch.object(review, "api") as api,
+              patch.object(review, "anvil", side_effect=ValueError(
+                  "[Errno -3] Temporary failure in name resolution"))):
+            self.assertIn("audio handoff will retry", review.audio(episode))
+            api.assert_not_called()
+
+    def test_exhausted_reviewer_errors_report_failure(self):
+        episode = {"id": "episode", "current_revision": "rev"}
+        state = {"review_decision": None, "review_attempts": 3}
+        with (patch.object(review, "review_verdict", side_effect=ValueError("review unavailable")),
+              patch.object(review, "api", return_value=state) as api):
+            self.assertIn("attempts exhausted", review.review(episode))
+            self.assertEqual(api.call_args.args[1], "episode/review-error")
+
+    def test_terminal_failure_is_visible_after_correction_queue_is_checked(self):
+        episode = {"id": "episode", "current_revision": "rev"}
+        with (patch("sys.argv", ["automation.py", "audio"]),
+              patch.object(review, "api", side_effect=[{"items": [episode]}, episode]),
+              patch.object(review, "audio", return_value="episode requires attention"),
+              patch.object(review, "wake_correction", return_value=[]) as wake):
+            with self.assertRaisesRegex(SystemExit, "episode requires attention"):
+                review.main()
+            wake.assert_called_once()
+
+    def test_turn_verification_is_bound_to_the_recording_and_checks_each_turn(self):
+        dialogue = {"turns": [{"artifact": "take-one"}, {"artifact": "take-two"}],
+                    "recognized_text": "This legacy transcript is irrelevant."}
+        dialogue["turn_verification"] = {
+            "schema": 1, "job": "job-one", "mp3_sha256": "digest", "turns": ["take-one", "take-two"],
+            "transcripts": {"whisper-small.en-mlx": ["The amount was £102,900.", "Install patch 4690."],
+                            "whisper-small-multilingual": ["The amount was 102,900.", "Install patch 40690."]},
+        }
+        transcripts = job.checked_turn_transcripts(dialogue, "job-one", {"sha256": "digest"})
+        checked = job.audio_recovery(
+            ["The amount was 102900 pounds.", "Install patch 4690."], dialogue,
+            {"raw_clipped_samples": 0, "long_silence_warning": False}, {}, path.with_name("theme.json"), transcripts)
+        self.assertIsNone(checked)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            job.checked_turn_transcripts(dialogue, "other-job", {"sha256": "digest"})
+        recovery = job.audio_recovery(
+            ["The amount was 102900 pounds.", "Install patch 4691."], dialogue,
+            {"raw_clipped_samples": 0, "long_silence_warning": False},
+            {"audio_wording_attempts": 5, "audio_repair_attempts": 2}, path.with_name("theme.json"), transcripts)
+        self.assertEqual(recovery["wording_turns"], [2])
+        self.assertIn("shorter fallback", recovery["quality_notes"])
+
+    def test_transcript_normalizes_scales_without_losing_money_or_identifiers(self):
+        from transcript_check import equivalent
+
+        self.assertTrue(equivalent("ten point nine million", "10,900,000"))
+        self.assertTrue(equivalent("two point four five million", "2,450,000"))
+        self.assertFalse(equivalent("two point four five million", "2,540,000"))
+        self.assertTrue(equivalent("One billion dollars", "$1 billion"))
+        self.assertFalse(equivalent("One billion dollars", "one billion"))
+        self.assertFalse(equivalent("Patch BNSF four six nine zero", "Patch BNSF 40690"))
+        self.assertTrue(equivalent("Upgrade to nine point four point zero point zero three three.",
+                                   "Upgrade to 9.4.0.033."))
+        self.assertFalse(equivalent("Upgrade to nine point four point zero point zero three three.",
+                                    "Upgrade to 9.4.0.33."))
+        self.assertTrue(equivalent("Breached in twenty twenty-four.", "Breached in 2024."))
+        self.assertTrue(equivalent("The deadline is December thirty-first, twenty twenty-six.",
+                                   "The deadline is December 31, 2026."))
+        self.assertFalse(equivalent("The deadline is December thirty-first, twenty twenty-six.",
+                                    "The deadline is December 30, 2026."))
+        self.assertTrue(equivalent("LiteLLM and DMARC", "Light L L M and dee-mark"))
+        self.assertFalse(equivalent("LiteLLM and DMARC", "Lite L L M and DKIM"))
+        self.assertTrue(equivalent("It reopened at 1:17 Saturday morning.", "It reopened at 1.17 Saturday morning."))
+        self.assertFalse(equivalent("It reopened at 1:17 Saturday morning.", "It reopened at 1.27 Saturday morning."))
+        self.assertTrue(equivalent("Requires version C 26.11.", "Requires version C26 11."))
+        self.assertFalse(equivalent("Requires version C 26.11.", "Requires version C26 01."))
+        self.assertTrue(equivalent("Mitel named MiCollab and MiVoice.", "My Tel named my collab and my voice."))
+        self.assertFalse(equivalent("Mitel named MiCollab and MiVoice.", "My Tel named my collab and another product."))
+
+    def test_segment_marker_requires_audio_pool(self):
+        with self.assertRaises(ValueError):
+            job.apply_boundaries([{}, {}], [{'text': 'a'}, {'text': 'b', 'performance': '[segment_start]'}], {}, 'id')
+
+
+if __name__ == '__main__':
+    unittest.main()

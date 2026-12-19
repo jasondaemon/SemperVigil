@@ -427,16 +427,17 @@ class PreTransportFailure(ValueError):
 def ready_client(conn):
     """Resolve credentials before any paid request; never expose headers in receipts."""
     from .services.ai_service import load_provider_secret
-    from .llm.router import _auth_headers
+    from .llm.router import _auth_headers, require_official_connection
     _, provider, _ = configuration(conn)
     try:
+        base_url = require_official_connection(provider)
         secret = load_provider_secret(conn,provider["id"])
         if not isinstance(secret,str) or not secret.strip():
             raise ValueError("Missing provider secret")
         headers = _auth_headers(provider["type"],secret)
     except Exception as exc:
         raise PreTransportFailure() from exc
-    return provider,headers
+    return {**provider, "base_url": base_url},headers
 
 
 def _complete(conn, payload):
@@ -446,7 +447,8 @@ def _complete(conn, payload):
     started = time.monotonic()
     response = _http_request("POST", _join_url(provider["base_url"], "/chat/completions"),
         headers,
-        payload, provider, context={"stage": JOB_TYPE,"no_retry":True})
+        {**payload, "store": False}, provider,
+        context={"stage": JOB_TYPE, "no_retry": True, "private_evidence": True})
     response["transport_elapsed_ms"] = int((time.monotonic()-started)*1000)
     return response
 

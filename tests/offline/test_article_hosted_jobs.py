@@ -101,3 +101,50 @@ def test_budget_pricing_and_unknown_model_are_fail_closed(monkeypatch):
     assert 0 < cost < 0.1
     with pytest.raises(ValueError, match="unknown_model"):
         openai_budget._reserved_cost({"model": "unknown", "max_completion_tokens": 10})
+
+
+def test_luna_chat_uses_bounded_standard_request(monkeypatch):
+    from sempervigil.llm import router
+
+    def request(method, url, headers, payload, provider, *, context):
+        assert method == "POST"
+        assert url == "https://api.openai.com/v1/chat/completions"
+        assert payload["max_completion_tokens"] == 512
+        assert payload["reasoning_effort"] == "none"
+        assert payload["service_tier"] == "default"
+        assert payload["store"] is False
+        assert payload["response_format"] == {"type": "json_object"}
+        assert "max_tokens" not in payload
+        assert "seed" not in payload
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(router, "_http_request", request)
+    result = router._call_provider(
+        "openai_compatible", "https://api.openai.com/v1", None,
+        "gpt-6-luna", [], {"max_tokens": 512, "seed": 1},
+        {"type": "openai_compatible"},
+        {"openai_background_enabled": True, "json_response_format_enabled": True},
+    )
+    assert result == "{}"
+
+
+def test_luna_requires_monthly_cap_before_reserving(monkeypatch):
+    monkeypatch.delenv("SV_OPENAI_MONTHLY_BUDGET_USD", raising=False)
+    with pytest.raises(openai_budget.BudgetExceeded, match="budget_required"):
+        openai_budget.reserve({"model": "gpt-6-luna"}, "summarize_article")
+
+
+@pytest.mark.parametrize("choice", [
+    {"finish_reason": "length", "message": {"content": "Partial summary."}},
+    {"finish_reason": "stop", "message": {"content": None, "refusal": "Unavailable"}},
+])
+def test_luna_incomplete_output_cannot_qualify(choice):
+    from sempervigil.llm.router import _read_openai
+
+    with pytest.raises(ValueError, match="openai_incomplete_or_refused"):
+        _read_openai({"choices": [choice]}, require_complete=True)
+
+
+def test_budget_accounts_for_responses_output_limit():
+    payload = {"model": "gpt-5.6-terra", "max_output_tokens": 512}
+    assert 0 < openai_budget._reserved_cost(payload) < 0.01

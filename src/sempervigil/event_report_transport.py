@@ -1,4 +1,5 @@
 """Bounded transport for the opt-in narrative workflow; no automatic retries."""
+from dataclasses import asdict
 import json
 import math
 import os
@@ -45,10 +46,11 @@ _CHILD = """
 import contextlib, io, json, sys
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
     try:
-        from sempervigil.llm.router import _http_request
+        from sempervigil.llm.router import OpenAIAdmission, _http_request
         q = json.load(sys.stdin)
         response = _http_request('POST', q['url'], q['headers'], q['payload'],
-                                 q['provider'], context=q['context'])
+                                 q['provider'], context=q['context'],
+                                 admission=OpenAIAdmission(**q['admission']))
         result = {'response': response}
     except Exception as exc:
         result = {'error_type': type(exc).__name__}
@@ -80,11 +82,24 @@ def complete(url, headers, payload, provider, *, seconds, stage, authorized_unti
         if type(authorized_until) not in (int, float) or not math.isfinite(authorized_until):
             raise ValueError('event_report_authorization_deadline_invalid')
         absolute_deadline = min(absolute_deadline, authorized_until)
+    if absolute_deadline <= time.time():
+        from .event_source_reports_v2 import PreTransportFailure
+        failure = PreTransportFailure()
+        failure.proof.update(kind='instrumented_authority', failure_stage='authorization_deadline_before_spawn')
+        raise failure
     # Serialize before spawn: invalid metadata must leave no waiting child.
-    request = json.dumps({'url': url, 'headers': headers, 'payload': payload,
-                          'provider': {**provider, 'timeout_s': math.ceil(seconds)},
-                          'context': {'stage': stage, 'no_retry': True,
-                                      'authorized_start_deadline': absolute_deadline}}).encode()
+    from . import openai_budget
+    from .llm.router import reserve_openai_request
+
+    payload = {**payload, 'store': False}
+    request_data = {'url': url, 'headers': headers, 'payload': payload,
+                    'provider': {**provider, 'timeout_s': math.ceil(seconds)},
+                    'context': {'stage': stage, 'no_retry': True, 'private_evidence': True,
+                                'authorized_start_deadline': absolute_deadline}}
+    json.dumps(request_data)
+    admission = reserve_openai_request(url, payload, stage)
+    request_data['admission'] = asdict(admission)
+    request = json.dumps(request_data).encode()
     child = subprocess.Popen([sys.executable, '-c', _CHILD], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
@@ -104,6 +119,7 @@ def complete(url, headers, payload, provider, *, seconds, stage, authorized_unti
         raise ValueError('event_report_transport_process_failed_unknown_usage')
     result = json.loads(raw)
     if result.get('error_type') == 'PreHTTPDeadlineExpired':
+        openai_budget.finish(admission.call_id, None, definitive_failure=True)
         from .event_source_reports_v2 import PreTransportFailure
         failure = PreTransportFailure()
         failure.proof.update(kind='instrumented_authority', failure_stage='child_authorization_deadline')
@@ -111,4 +127,5 @@ def complete(url, headers, payload, provider, *, seconds, stage, authorized_unti
     if 'response' not in result:
         # Once the child starts, never claim zero HTTP or free an unknown charge.
         raise ValueError('event_report_transport_failed_unknown_usage')
+    openai_budget.finish(admission.call_id, result['response'])
     return result['response']

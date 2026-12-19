@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from sempervigil.cve_sync import process_cve_item
 from sempervigil.storage import (
     init_db,
@@ -19,6 +21,12 @@ from sempervigil.storage import (
 )
 from sempervigil.utils import utc_now_iso
 from sempervigil.worker import _refresh_feed_data_files
+
+
+@pytest.fixture(autouse=True)
+def editorial_timezone_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Match the UTC feed config and the expected UTC archive filename.
+    monkeypatch.setenv("SV_APP_TIMEZONE", "UTC")
 
 
 def _insert_article(conn, title: str, source_id: str, url: str, published_at: str) -> int:

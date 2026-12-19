@@ -370,6 +370,7 @@ services:
     profiles: [search]
     environment:
       BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080/}
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
     volumes:
       - ${SV_SEARXNG_DATA_DIR:-./searxng}:/etc/searxng
     networks: [nginx-proxy-manager_default]

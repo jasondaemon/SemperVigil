@@ -100,3 +100,20 @@ def test_worker_passes_starting_version_and_marks_only_success_dirty(monkeypatch
     assert dirty.call_count == int(updated)
     if not updated: assert result["reason"] == "stale_or_unavailable_event"
     infer.assert_called_once()
+
+
+def test_guarded_event_report_requires_explicit_profile(monkeypatch):
+    monkeypatch.setenv("SV_EVENT_OPENAI_MIGRATION_ENABLED", "1")
+    monkeypatch.setattr(worker, "get_event", lambda *a: {"updated_at": "before"})
+    monkeypatch.setattr(worker, "list_event_web_sources", lambda *a, **kw: [])
+    binding = Mock(return_value=(None, "missing_profile"))
+    monkeypatch.setattr(worker, "get_active_profile_for_stage", binding)
+    legacy = Mock(side_effect=AssertionError("unexpected legacy routing"))
+    monkeypatch.setattr(worker, "_event_report_profile", legacy)
+    infer = Mock(side_effect=AssertionError("unexpected inference"))
+    monkeypatch.setattr(worker, "run_pipeline_stage", infer)
+    with pytest.raises(ValueError, match="official_openai_event_profile_required"):
+        worker._handle_event_report_llm(None, None, {"event_id": "event"}, logging.getLogger(), job=object())
+    binding.assert_called_once_with(None, "event_report_llm")
+    legacy.assert_not_called()
+    infer.assert_not_called()

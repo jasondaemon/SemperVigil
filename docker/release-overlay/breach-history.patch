@@ -1,0 +1,295 @@
+--- a/src/sempervigil/breach_adapters.py
++++ b/src/sempervigil/breach_adapters.py
+@@ -23,6 +23,7 @@
+               "Number of Washingtonians Affected", "Information Compromised")
+ SOURCE_IDS = ("ca", "de", "wa", "vt")
+ MAX_REPORTS_PER_CHECK = 20
++MAX_CA_HISTORY_PAGES = 4
+ PARSER_VERSION = "1"
+ CA_HEADERS = ("Organization Name", "Date(s) of Breach", "Reported Date")
+ CA_CSV_HEADERS = ("Organization Name", "Date(s) of Breach  (if known)", "Reported Date")
+@@ -130,9 +131,57 @@
+                  for i, value in enumerate(values))
+ 
+ 
+-def california(fetch, limit):
+-    csv_response = fetch(CA_CSV, "csv")
+-    html = fetch(CA_LIST, "html")
++def california_history_url(page):
++    if not 0 <= page < MAX_CA_HISTORY_PAGES:
++        raise ValueError("California history page outside allowed range")
++    return CA_LIST if page == 0 else f"{CA_LIST}?page={page}"
++
++
++def _california_rows(html, csv_response, index_by_fields, limit, reported_from=None):
++    notices = []
++    for index, cells, raw in _rows(html, CA_HEADERS):
++        if len(notices) >= limit:
++            break
++        date_key = CA_HEADERS[2]
++        reported = _date(raw[date_key])
++        if reported is None:
++            raise SourceFormatError("Invalid California reported date")
++        if reported_from is not None and reported < reported_from:
++            continue
++        links = cells[0].select("a[href]")
++        if len(links) != 1:
++            raise SourceFormatError("Missing California detail link")
++        detail_url = urljoin(html.url, links[0]["href"])
++        match = re.fullmatch(r"/ecrime/databreach/reports/(sb24-\d+)", urlsplit(detail_url).path)
++        if match is None:
++            raise SourceFormatError("Unexpected California detail path")
++        csv_matches = index_by_fields.get(_ca_key(raw.values()), ())
++        raw_fields = {"listing": raw}
++        provenance = {"listing": _provenance(html)}
++        if len(csv_matches) == 1:
++            csv_line, csv_raw = csv_matches[0]
++            raw_fields["csv"] = csv_raw
++            provenance["csv"] = {**_provenance(csv_response), "row": csv_line}
++        elif reported_from is None:
++            raise SourceFormatError("California HTML/CSV row match is missing or ambiguous")
++        else:
++            # The official HTML has a stable report ID; the CSV does not. Preserve
++            # the HTML evidence without attaching an uncertain CSV row to this ID.
++            provenance["csv"] = {**_provenance(csv_response), "match": "unresolved"}
++        facts = [
++            _fact(raw, date_key, "reported_to_authority", _date),
++            _fact(raw, CA_HEADERS[1], "incident_listed_dates",
++                  lambda value: [day for part in value.split(",") if (day := _date(part.strip()))]),
++        ]
++        notices.append(Notice(
++            match[1], _organization(raw[CA_HEADERS[0]]), "notifier", detail_url, reported,
++            "reported_to_authority", raw_fields, facts,
++            html.url, html.digest, f"table row {index}", provenance=provenance,
++        ))
++    return notices
++
++
++def _california_csv(csv_response):
+     reader = csv.reader(io.StringIO(csv_response.body.decode("utf-8-sig")), strict=True)
+     if tuple(next(reader, ())) != CA_CSV_HEADERS:
+         raise SourceFormatError("Unexpected California CSV headers")
+@@ -142,39 +191,38 @@
+             raise SourceFormatError("Unexpected California CSV row shape")
+         key = _ca_key(fields)
+         index_by_fields.setdefault(key, []).append((line, dict(zip(CA_CSV_HEADERS, fields))))
+-    notices = []
+-    for index, cells, raw in _rows(html, CA_HEADERS):
+-        if len(notices) >= limit:
+-            break
+-        links = cells[0].select("a[href]")
+-        if len(links) != 1:
+-            raise SourceFormatError("Missing California detail link")
+-        detail_url = urljoin(html.url, links[0]["href"])
+-        match = re.fullmatch(r"/ecrime/databreach/reports/(sb24-\d+)", urlsplit(detail_url).path)
+-        if match is None:
+-            raise SourceFormatError("Unexpected California detail path")
+-        csv_matches = index_by_fields.get(_ca_key(raw.values()), ())
+-        if len(csv_matches) != 1:
+-            raise SourceFormatError("California HTML/CSV row match is missing or ambiguous")
+-        csv_line, csv_raw = csv_matches[0]
+-        date_key = CA_HEADERS[2]
+-        reported = _date(raw[date_key])
+-        if reported is None:
+-            raise SourceFormatError("Invalid California reported date")
+-        facts = [
+-            _fact(raw, date_key, "reported_to_authority", _date),
+-            _fact(raw, CA_HEADERS[1], "incident_listed_dates",
+-                  lambda value: [day for part in value.split(",") if (day := _date(part.strip()))]),
+-        ]
+-        notices.append(Notice(
+-            match[1], _organization(raw[CA_HEADERS[0]]), "notifier", detail_url, reported,
+-            "reported_to_authority", {"listing": raw, "csv": csv_raw}, facts,
+-            html.url, html.digest, f"table row {index}", provenance={
+-                "csv": {**_provenance(csv_response), "row": csv_line},
+-                "listing": _provenance(html),
+-            },
+-        ))
+-    return notices
++    return index_by_fields
++
++
++def california(fetch, limit):
++    csv_response = fetch(CA_CSV, "csv")
++    html = fetch(CA_LIST, "html")
++    return _california_rows(html, csv_response, _california_csv(csv_response), limit)
++
++
++def california_history(fetch, reported_from):
++    csv_response = fetch(CA_CSV, "csv")
++    index = _california_csv(csv_response)
++    expected = Counter(
++        (key[0], reported)
++        for key, rows in index.items() for _, values in rows
++        if (reported := _date(values["Reported Date"])) and reported >= reported_from
++    )
++    notices = {}
++    for page in range(MAX_CA_HISTORY_PAGES):
++        html = fetch(california_history_url(page), "html")
++        rows = _california_rows(html, csv_response, index, 251, reported_from)
++        for notice in rows:
++            prior = notices.setdefault(notice.key, notice)
++            if prior.raw_fields != notice.raw_fields:
++                raise SourceFormatError("Conflicting versions of California report in history pages")
++        covered = Counter(
++            (_ca_key(notice.raw_fields["listing"].values())[0], notice.reported_date)
++            for notice in notices.values()
++        )
++        if covered == expected:
++            return list(notices.values())
++    raise SourceFormatError("California history pages did not reconcile to the authority CSV")
+ 
+ 
+ def california_detail(notice, fetch):
+@@ -260,13 +308,15 @@
+     return _date(re.sub(r"-{2,}", "-", raw))
+ 
+ 
+-def vermont(fetch, limit):
++def vermont(fetch, limit, *, reported_from=None):
+     response = fetch(VT_LIST, "html")
+     notices = []
+     for index, _, raw in _rows(response, VT_HEADERS):
+         reported = _vermont_date(raw[VT_HEADERS[0]])
+         if reported is None:
+             raise SourceFormatError("Invalid Vermont reported date")
++        if reported_from is not None and reported < reported_from:
++            continue
+         organization = _organization(raw[VT_HEADERS[1]])
+         key = version_hash([reported, " ".join(organization.casefold().split())])
+         facts = [
+@@ -322,6 +372,18 @@
+         }
+ 
+ 
++def collect_history(source, fetch, reported_from):
++    if source == "ca":
++        notices = california_history(fetch, reported_from)
++    elif source == "vt":
++        notices = vermont(fetch, None, reported_from=reported_from)
++    else:
++        raise ValueError("This source has no history adapter")
++    if len(notices) > 250:
++        raise SourceFormatError("Breach history listing exceeds the bounded window")
++    return sorted(notices, key=lambda notice: (notice.reported_date, notice.key), reverse=True)
++
++
+ def collect(source, fetch, limit, *, wa_directory=False):
+     if source == "ca":
+         notices = california(fetch, limit)
+--- a/src/sempervigil/breach_gateway.py
++++ b/src/sempervigil/breach_gateway.py
+@@ -23,7 +23,9 @@
+ MAX_RESULT = 4 * ((MAX_BYTES + 2) // 3) + 8192
+ TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+ LISTINGS = {
+-    "ca": {("html", adapters.CA_LIST), ("csv", adapters.CA_CSV)},
++    "ca": {("csv", adapters.CA_CSV)} | {
++        ("html", adapters.california_history_url(page)) for page in range(adapters.MAX_CA_HISTORY_PAGES)
++    },
+     "de": {("json", adapters.socrata_listing_url("de", limit)) for limit in range(1, adapters.MAX_REPORTS_PER_CHECK + 1)},
+     "wa": {("json", adapters.socrata_listing_url("wa", limit)) for limit in range(1, adapters.MAX_REPORTS_PER_CHECK + 1)}
+           | {("html", adapters.WA_DIRECTORY)},
+--- a/src/sempervigil/breach_jobs.py
++++ b/src/sempervigil/breach_jobs.py
+@@ -1,7 +1,7 @@
+ """DEV-only recurring breach checks on the normal job queue."""
+ from __future__ import annotations
+ 
+-from datetime import datetime, timedelta, timezone
++from datetime import date, datetime, timedelta, timezone
+ import csv
+ import json
+ import os
+@@ -250,7 +250,20 @@
+     """, (min(retry_after, 7 * 86400), success, source))
+ 
+ 
+-def _check_locked(conn, job, source, limit, attempt, replay_fetch, replay_provenance):
++def _history_candidates(conn, source, fetch, reported_from, limit):
++    notices = adapters.collect_history(source, fetch, reported_from)
++    retained = {key for key, in conn.execute("""
++        SELECT authority_record_key FROM breach_notices
++        WHERE source_id = %s AND authority_record_key = ANY(%s)
++          AND extraction_status <> 'fetch_failed'
++    """, (source, [notice.key for notice in notices])).fetchall()}
++    conn.commit()
++    missing = [notice for notice in notices if notice.key not in retained]
++    return missing[:limit], {"matched": len(notices), "already_retained": len(retained),
++                            "remaining_after_batch": max(0, len(missing) - limit)}
++
++
++def _check_locked(conn, job, source, limit, attempt, replay_fetch, replay_provenance, reported_from):
+     row = conn.execute("SELECT enabled FROM breach_sources WHERE id = %s", (source,)).fetchone()
+     if not row or not row[0]:
+         conn.commit()
+@@ -269,6 +282,8 @@
+         return prior[1]
+     transport = "operator_replay" if replay_fetch is not None else "https"
+     receipt = {"transport": transport}
++    if reported_from is not None:
++        receipt.update(window="history", reported_from=reported_from)
+     if replay_fetch is not None and replay_provenance is not None:
+         receipt["capture"] = replay_provenance
+     if replay_fetch is None:
+@@ -287,9 +302,13 @@
+             return validate_replay_response(source, url, kind, replay_fetch(url, kind))
+ 
+     try:
+-        notices = adapters.collect(source, fetch, limit, wa_directory=(
+-            replay_fetch is None or bool((replay_provenance or {}).get("wa_directory"))
+-        ))
++        if reported_from is None:
++            notices = adapters.collect(source, fetch, limit, wa_directory=(
++                replay_fetch is None or bool((replay_provenance or {}).get("wa_directory"))
++            ))
++        else:
++            notices, coverage = _history_candidates(conn, source, fetch, reported_from, limit)
++            receipt.update(coverage)
+     except CHECK_ERRORS as exc:
+         error = FetchError(
+             str(exc)[:200] if isinstance(exc, (FetchError, adapters.SourceFormatError)) else
+@@ -300,7 +319,7 @@
+         _record_check(conn, job.id, source, attempt, "failed",
+                       {"error": str(error), "transient": error.transient, "retry_after": error.retry_after,
+                        "source_id": source, **receipt})
+-        if replay_fetch is None:
++        if replay_fetch is None and reported_from is None:
+             _advance_due(conn, source, False, error.retry_after)
+         conn.commit()
+         return _retry_or_raise(conn, job, source, error, attempt)
+@@ -344,8 +363,9 @@
+         OVERRIDING SYSTEM VALUE VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+     """, (check_id, source, job.id, attempt, "degraded" if degraded else "succeeded",
+           json.dumps(summary)))
++    if replay_fetch is None and reported_from is None:
++        _advance_due(conn, source, not degraded, retry_after)
+     if replay_fetch is None:
+-        _advance_due(conn, source, not degraded, retry_after)
+         from .breach_summary import enqueue_source
+ 
+         enqueue_source(conn, source)
+@@ -379,13 +399,22 @@
+         raise ValueError("Breach check limit outside DEV bounds")
+     if type(attempt) is not int or not 1 <= attempt <= MAX_ATTEMPTS:
+         raise ValueError("Breach check attempt outside DEV bounds")
++    reported_from = payload.get("reported_from")
++    if "reported_from" in payload:
++        today = datetime.now(timezone.utc).date()
++        if (source not in ("ca", "vt") or replay_fetch is not None
++                or not isinstance(reported_from, str) or len(reported_from) != 10):
++            raise ValueError("History requires an ISO reported date and a supported live source")
++        first = date.fromisoformat(reported_from)
++        if first.isoformat() != reported_from or not 0 <= (today - first).days <= 90:
++            raise ValueError("History reported date must be within the last 90 days")
+     key = SOURCE_LOCK + adapters.SOURCE_IDS.index(source)
+     locked = conn.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()[0]
+     conn.commit()
+     if not locked:
+         return {"source_id": source, "status": "source_busy"}
+     try:
+-        return _check_locked(conn, job, source, limit, attempt, replay_fetch, replay_provenance)
++        return _check_locked(conn, job, source, limit, attempt, replay_fetch, replay_provenance, reported_from)
+     finally:
+         conn.rollback()
+         conn.execute("SELECT pg_advisory_unlock(%s)", (key,))

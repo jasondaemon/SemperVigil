@@ -1,0 +1,80 @@
+--- a/src/sempervigil/event_attention_api.py
++++ b/src/sempervigil/event_attention_api.py
+@@ -63,6 +63,17 @@
+     model_config = ConfigDict(extra="forbid")
+     decision: Literal["pass", "hold"]
+     rationale: Reason
++
++
++class EditorialWriterApproval(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    draft_sha: Digest
++
++
++class EditorialTopic(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    slug: Slug
++    topic: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)]
+
+
+ def router(connect):
+@@ -127,6 +138,48 @@
+         write(attention.release_writer, body.lease_id)
+         return {"released": True}
+
++    @api.get("/editorial/topics")
++    def editorial_topics():
++        if not editorial.owner_publication_enabled():
++            raise HTTPException(404, "Editorial unavailable")
++        with closing(connect()) as conn:
++            conn.execute("SET TRANSACTION READ ONLY")
++            conn.execute("SET LOCAL statement_timeout = '5s'")
++            return {"items": editorial.pending_topics(conn)}
++
++    @api.post("/editorial/topics")
++    def assign_editorial_topic(body: EditorialTopic):
++        if not editorial.writer_can_record_approval():
++            raise HTTPException(404, "Editorial assignment unavailable")
++        write(editorial.assign_writer_topic, **body.model_dump())
++        return {"slug": body.slug, "status": "assigned"}
++
++    @api.get("/editorial/{slug}/{revision_sha}/status")
++    def editorial_status(slug: Slug, revision_sha: Digest):
++        if not editorial.writer_can_record_approval():
++            raise HTTPException(404, "Editorial status unavailable")
++        item = write(editorial.writer_revision_status, slug, revision_sha)
++        if item["published"]:
++            item["public_path"] = f"/editorial/{slug}/"
++        return item
++
++    @api.get("/editorial/{slug}/{revision_sha}")
++    def editorial_revision(slug: Slug, revision_sha: Digest, offset: int = Query(0, ge=0)):
++        if not editorial.writer_can_record_approval():
++            raise HTTPException(404, "Editorial writer approval unavailable")
++        item = write(editorial.writer_reviewed_revision, slug, revision_sha)
++        report = json.dumps(item.pop("report"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
++        end = offset + 4000
++        return {**item, "report_json_chunk": report[offset:end], "next_offset": end if end < len(report) else None}
++
++    @api.post("/editorial/{slug}/{revision_sha}/approve")
++    def approve_editorial_revision(slug: Slug, revision_sha: Digest, body: EditorialWriterApproval):
++        if not editorial.writer_can_record_approval():
++            raise HTTPException(404, "Editorial writer approval unavailable")
++        write(editorial.record_writer_approval, slug=slug, revision_sha=revision_sha, draft_sha=body.draft_sha)
++        return {"revision_sha": revision_sha, "status": "approved_awaiting_artwork",
++                "recorded_by": editorial.writer_subject()}
++
+     @api.post("/work/{lane}/dispositions")
+     def acknowledge(lane: Lane, body: Dispositions):
+         sequence = write(attention.acknowledge, lane, cursor=body.cursor,
+--- a/src/sempervigil/event_followup_migrate.py
++++ b/src/sempervigil/event_followup_migrate.py
+@@ -16,6 +16,8 @@
+         ("pg_event_followup_leads_001", event_followup.LEAD_SCHEMA),
+         ("pg_breach_report_summary_001", breach_summary.SCHEMA),
+     )
++    if event_followup_editorial.owner_publication_enabled():
++        migrations += (("pg_event_editorial_owner_approval_001", event_followup_editorial.OWNER_APPROVAL_SCHEMA),)
+     with conn.transaction():
+         conn.execute("LOCK TABLE schema_migrations IN SHARE ROW EXCLUSIVE MODE")
+         for version, schema in migrations:

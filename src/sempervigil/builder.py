@@ -14,8 +14,10 @@ import time
 import sys
 from datetime import datetime, timedelta, timezone
 
+from .calendar_availability import calendar_days
 from .config import ConfigError, load_runtime_config
-from .worker import _feed_archive_dir, _refresh_feed_archive_days, _refresh_feed_data_files
+from .worker import (_feed_archive_dir, _feed_archive_lock, _refresh_feed_archive_days,
+                     _refresh_feed_data_files, _write_json_atomic)
 from .fsinit import build_default_paths, ensure_runtime_dirs, set_umask_from_env
 from .storage import (
     clear_build_dirty,
@@ -70,13 +72,32 @@ def _refresh_feed_index_from_days(feed_dir: Path, logger: logging.Logger) -> int
         "days": day_keys,
         "latest_day": day_keys[0] if day_keys else "",
         "oldest_day": day_keys[-1] if day_keys else "",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+    try:
+        feed_index["calendar_days"] = calendar_days(
+            feed_days_dir, day_keys, feed_dir.parent / ".calendar-availability.json",
+        )
+    except OSError as exc:
+        log_event(logger, logging.WARNING, "calendar_availability_failed", error=type(exc).__name__)
     feed_dir.mkdir(parents=True, exist_ok=True)
     index_path = feed_dir / "index.json"
-    tmp_path = index_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(feed_index, indent=2), encoding="utf-8")
-    tmp_path.replace(index_path)
+    try:
+        previous = json.loads(index_path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
+    previous_generated = previous.pop("generated_at", "")
+    manifest_path = feed_dir / "day-manifest.json"
+    try:
+        archive_generated = json.loads(manifest_path.read_bytes()).get("generated_at", "")
+    except (FileNotFoundError, ValueError, AttributeError):
+        archive_generated = ""
+    if not previous_generated or previous != feed_index:
+        feed_index["generated_at"] = datetime.now(timezone.utc).isoformat()
+    else:
+        feed_index["generated_at"] = max(previous_generated, archive_generated or "")
+    _write_json_atomic(index_path, feed_index)
     log_event(
         logger,
         logging.INFO,
@@ -188,7 +209,16 @@ def _run_hugo_until_done(
     conn, job_id: str, builder_id: str, log_paths: dict[str, Path], lease_seconds: int
 ) -> tuple[int, str, str, bool, list[str]]:
     logger = _setup_logging()
-    cmd = ["/bin/sh", "/app/tools/hugo-build.sh"]
+    backend = os.environ.get("SV_PUBLICATION_BACKEND", "hugo")
+    direct = backend == "direct"
+    if direct:
+        generation = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        entrypoint = os.environ.get("SV_DIRECT_PUBLISH_ENTRYPOINT", "/tools/cybernews-publish/publish.sh")
+        cmd = ["/bin/sh", entrypoint, "--prepare", generation]
+    elif backend == "hugo":
+        cmd = ["/bin/sh", "/app/tools/hugo-build.sh"]
+    else:
+        raise ValueError(f"Unknown publication backend: {backend}")
     stdout_path = log_paths["stdout"]
     stderr_path = log_paths["stderr"]
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,8 +229,7 @@ def _run_hugo_until_done(
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
-            env=({**os.environ, "SV_EVENT_ACTIVATION_PYTHON": sys.executable}
-                 if os.environ.get("SV_EVENT_ACTIVATION_CHECK", "0") == "1" else None),
+            env={**os.environ, "SV_EVENT_ACTIVATION_PYTHON": sys.executable},
         )
         line_queue: queue.Queue[str | None] = queue.Queue()
 
@@ -236,8 +265,8 @@ def _run_hugo_until_done(
                 log_event(
                     logger,
                     logging.INFO,
-                    "build_hugo_output",
-                    service="build_hugo",
+                    "build_direct_output" if direct else "build_hugo_output",
+                    service="build_direct" if direct else "build_hugo",
                     runner_type="build",
                     job_id=job_id,
                     line=line,
@@ -511,6 +540,8 @@ def _migrate_legacy_static_feed(source_root: str, feed_dir: Path, logger: loggin
         if not src.is_file():
             continue
         rel_path = src.relative_to(legacy_feed_dir)
+        if rel_path == Path(".export.lock"):
+            continue
         try:
             if _copy_file_atomic(src, feed_dir / rel_path):
                 copied += 1
@@ -624,13 +655,13 @@ def run_once(builder_id: str) -> int:
         log_event(logger, logging.INFO, "build_canceled", job_id=job.id)
         return 0
 
+    direct = os.environ.get("SV_PUBLICATION_BACKEND") == "direct"
+    guarded_ack = direct or os.environ.get("SV_EVENT_FOLLOWUP_BUILD") == "1"
+    if guarded_ack:
+        from .event_followup_activation import acknowledge_build, dirty_snapshot
+
+        request_snapshot = dirty_snapshot(conn)
     log_paths = _build_log_paths(config.paths.logs_dir, job.id)
-    source_root = source_dir or _site_root_from_output_dir(config.paths.output_dir)
-    feed_dir = _feed_archive_dir(config)
-    _migrate_legacy_static_feed(source_root, feed_dir, logger)
-    _maybe_refresh_feed_archive_days(conn, config, logger)
-    _refresh_feed_data_files(conn, config, logger)
-    _refresh_feed_index_from_days(feed_dir, logger)
     log_event(
         logger,
         logging.INFO,
@@ -639,14 +670,31 @@ def run_once(builder_id: str) -> int:
         stdout_log_path=str(log_paths["stdout"]),
         stderr_log_path=str(log_paths["stderr"]),
     )
-    start = time.time()
+    start = time.monotonic()
+    phase = "feed_preparation"
+    phase_start = start
+    phase_seconds = {}
     try:
+        source_root = source_dir or _site_root_from_output_dir(config.paths.output_dir)
+        feed_dir = _feed_archive_dir(config)
+        with _feed_archive_lock(feed_dir):
+            _migrate_legacy_static_feed(source_root, feed_dir, logger)
+        _maybe_refresh_feed_archive_days(conn, config, logger)
+        _refresh_feed_data_files(conn, config, logger)
+        with _feed_archive_lock(feed_dir):
+            _refresh_feed_index_from_days(feed_dir, logger)
+        phase_seconds[phase] = round(time.monotonic() - phase_start, 3)
+        phase = "events_preparation"
+        phase_start = time.monotonic()
         from .event_release import enabled as events_enabled, prepare_site
         if events_enabled():
             if os.environ.get("SV_EVENT_ACTIVATION_CHECK", "0") != "1":
                 raise ValueError("qualified_events_require_activation_guard")
             event_export = prepare_site(conn, config, logger)
             log_event(logger, logging.INFO, "qualified_events_prepared", **event_export)
+        phase_seconds[phase] = round(time.monotonic() - phase_start, 3)
+        phase = "publisher"
+        phase_start = time.monotonic()
         returncode, stdout, stderr, canceled, cmd = _run_hugo_until_done(
             conn,
             job.id,
@@ -655,9 +703,16 @@ def run_once(builder_id: str) -> int:
             lease_seconds,
         )
     except Exception as exc:  # noqa: BLE001
+        conn.rollback()
         fail_job(conn, job.id, str(exc))
-        log_event(logger, logging.ERROR, "build_failed", job_id=job.id, error=str(exc))
+        log_event(logger, logging.ERROR, "build_failed", job_id=job.id, error=str(exc),
+                  phase=phase, phase_duration_s=round(time.monotonic() - phase_start, 3),
+                  phase_seconds=phase_seconds)
         return 1
+
+    phase_seconds[phase] = round(time.monotonic() - phase_start, 3)
+    log_event(logger, logging.INFO, "build_phase_timings", job_id=job.id,
+              phase_seconds=phase_seconds)
 
     if canceled or is_job_canceled(conn, job.id):
         log_event(logger, logging.INFO, "build_canceled", job_id=job.id)
@@ -680,24 +735,29 @@ def run_once(builder_id: str) -> int:
         )
         return 1
 
-    duration = round(time.time() - start, 2)
+    duration = round(time.monotonic() - start, 2)
     result_payload = {
         "exit_code": returncode,
         "stdout_tail": _tail(stdout),
         "stderr_tail": _tail(stderr),
         "duration_s": duration,
+        "phase_seconds": phase_seconds,
         "output_path": os.environ.get("SV_HUGO_OUTPUT_DIR", "/site"),
         "stdout_log_path": str(log_paths["stdout"]),
         "stderr_log_path": str(log_paths["stderr"]),
     }
     if complete_job(conn, job.id, result=result_payload):
-        clear_build_dirty(conn, finished_at=datetime.now(tz=timezone.utc).isoformat(), build_job_id=job.id)
+        finished_at = datetime.now(tz=timezone.utc).isoformat()
+        if guarded_ack:
+            acknowledge_build(conn, request_snapshot, finished_at=finished_at, build_job_id=job.id)
+        else:
+            clear_build_dirty(conn, finished_at=finished_at, build_job_id=job.id)
         log_event(logger, logging.INFO, "build_succeeded", job_id=job.id)
         try:
             from .event_report_v2_policy import policy
             from .event_report_value import record_cohort
             cohort = policy()
-            if cohort:
+            if cohort and not direct:
                 record_cohort(conn, cohort, release=Path(os.environ.get('SV_HUGO_OUTPUT_DIR', '/site')) / 'current')
         except Exception as exc:
             conn.rollback()

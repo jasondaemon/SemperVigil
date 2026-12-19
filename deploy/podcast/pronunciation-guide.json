@@ -1,0 +1,28 @@
+{
+  "Redis": {
+    "spoken": "reddiss",
+    "note": "Stress the first syllable with the short e in red. Say it as one connected word. Keep Redis in the script, transcript, and show notes."
+  },
+  "Natália": {
+    "spoken": "nah TAHL yah",
+    "note": "Stress the middle syllable TAHL. Keep the first and last syllables light and retain the approved written spelling."
+  },
+  "Natalia": {
+    "spoken": "nah TAHL yah",
+    "note": "Stress the middle syllable TAHL. Keep the first and last syllables light and retain the approved written spelling."
+  },
+  "DMARC": {
+    "spoken": "dee mark",
+    "note": "The project's introduction uses dee-mark. Keep DMARC in the transcript.",
+    "source": "https://dmarc.org/presentations/DMARC_anniversary_review_20130206.pdf#page=3"
+  },
+  "Huntingdonshire": {
+    "spoken": "HUN ting dun sheer",
+    "note": "Keep the d in the third syllable. Use four syllables and stress the first.",
+    "source": "https://www.collinsdictionary.com/us/dictionary/english/huntingdonshire"
+  },
+  "LiteLLM": {
+    "spoken": "light L L M",
+    "note": "Say Lite as light, then read the three initials individually."
+  }
+}

@@ -7,11 +7,12 @@ import jsonschema
 
 from . import event_composition_repair as repair
 from .investigation import _version
-from .services.ai_service import get_model, get_provider, load_provider_secret
+from .event_composition_jobs import resolve_event_profile
+from .llm.router import require_official_connection
+from .services.ai_service import load_provider_secret
 from .storage import enqueue_job, insert_llm_run, update_job_result
 
 JOB_TYPE = "event_composition_repair"
-MODEL_NAME = "gpt-5.6-sol"
 PARAMS = {"max_completion_tokens": 1800, "reasoning_effort": "low"}
 CONTRACT_VERSION = "evidence-rewrite-v5"
 TRANSIENT_BASELINE_ERRORS = {
@@ -26,22 +27,20 @@ def require_enabled() -> None:
         raise PermissionError("event_reassessment_automation_disabled")
 
 
-def configuration(conn):
-    row = conn.execute(
-        """SELECT p.id,m.id FROM llm_providers p JOIN llm_models m ON m.provider_id=p.id
-             WHERE lower(p.name)='openai' AND lower(p.type)='openai_compatible'
-               AND p.is_enabled=1 AND m.is_enabled=1 AND m.model_name=%s
-             ORDER BY p.name,m.id LIMIT 1""", (MODEL_NAME,),
-    ).fetchone()
-    if not row:
-        raise ValueError("event_composition_repair_openai_model_missing")
-    provider, model = get_provider(conn, row[0]) or {}, get_model(conn, row[1]) or {}
-    if not provider.get("base_url") or model.get("model_name") != MODEL_NAME:
-        raise ValueError("event_composition_repair_openai_model_invalid")
-    generation = _version({"workflow": repair.WORKFLOW, "params": PARAMS,
-        "model": model.get("id"), "provider": provider.get("id"),
-        "base_url": provider.get("base_url"), "system": repair.SYSTEM_PROMPT,
-        "contract": CONTRACT_VERSION})
+def configuration(conn) -> tuple[dict, dict, str]:
+    profile, model, provider = resolve_event_profile(conn, JOB_TYPE)
+    generation = _version({
+        "workflow": repair.WORKFLOW,
+        "profile": profile["id"],
+        "provider": provider["id"],
+        "model": model["id"],
+        "model_name": model["model_name"],
+        "base_url": require_official_connection(provider),
+        "timeout_s": provider.get("timeout_s"),
+        "params": PARAMS,
+        "system": repair.SYSTEM_PROMPT,
+        "contract": CONTRACT_VERSION,
+    })
     return model, provider, generation
 
 
@@ -100,16 +99,20 @@ def complete(conn, job_id: str, req: dict) -> str:
     model, provider, generation = configuration(conn)
     if generation != req["generation"]:
         raise ValueError("event_composition_repair_configuration_changed")
-    payload = {"model": model["model_name"], **PARAMS,
+    payload = {"model": model["model_name"], **PARAMS, "store": False,
         "messages": [{"role": "system", "content": repair.SYSTEM_PROMPT},
                      {"role": "user", "content": req["input"]}],
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "event_composition_repair", "strict": True, "schema": req["schema"]}}}
     started, raw, error, response_received = time.monotonic(), "", None, False
     try:
-        response = _http_request("POST", _join_url(provider["base_url"], "/chat/completions"),
-            _auth_headers(provider["type"], load_provider_secret(conn, provider["id"])), payload,
-            provider, context={"stage": JOB_TYPE, "job_id": job_id})
+        base_url = require_official_connection(provider)
+        secret = load_provider_secret(conn, provider["id"])
+        if not secret:
+            raise ValueError("official_openai_secret_required")
+        response = _http_request("POST", _join_url(base_url, "/chat/completions"),
+            _auth_headers(provider["type"], secret), payload,
+            provider, context={"stage": JOB_TYPE, "job_id": job_id, "private_evidence": True})
         response_received = True
         choices = response.get("choices") or []
         choice = choices[0] if choices and isinstance(choices[0], dict) else {}

@@ -95,6 +95,7 @@ env:
   SV_ARTICLE_REVIEW_ENABLED: "0"
   SV_ARTICLE_INFERENCE_BACKEND: "local"
   SV_OPENAI_MONTHLY_BUDGET_USD: ""
+  SV_EVENT_OPENAI_MIGRATION_ENABLED: "0"
   SV_REGULATORY_FEED_START_DAY: ""
   SV_EVENT_LEDGER_COMPOSITION_ENABLED: "0"
   SV_EVENT_SOURCE_REPORT_ENABLED: "0"
@@ -215,8 +216,8 @@ workerFetch:
     userKey: PIA_USER
     passwordKey: PIA_PASS
     tunDeviceHostPath: /dev/net/tun
-    dnsUpstreamPlainAddresses: 10.43.0.10:53
-    dnsRebindingProtectionExemptHostnames: media-postgres.media-postgres.svc.cluster.local,sempervigil-searxng.sempervigil.svc.cluster.local,sempervigil-admin.sempervigil.svc.cluster.local,sempervigil-web.sempervigil.svc.cluster.local
+    dnsUpstreamPlainAddresses: ""
+    dnsRebindingProtectionExemptHostnames: ""
 
 workerFetchPublic:
   # Optional independent release; empty values inherit the shared image.
@@ -233,6 +234,7 @@ workerLlm:
   enabled: true
   replicaCount: 1
   articleApplicabilityReviewEnabled: false
+  inferenceRevisionsEnabled: false
   terminationGracePeriodSeconds: 1800
   resources: {}
 

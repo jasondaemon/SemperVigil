@@ -8,3 +8,5 @@
 data
 build
 .DS_Store
+admin-web/node_modules
+admin-web/dist

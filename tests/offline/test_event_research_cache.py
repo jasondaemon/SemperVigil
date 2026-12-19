@@ -13,7 +13,7 @@ def test_validator_version_changes_with_event_scope(monkeypatch):
     monkeypatch.setattr(
         worker,
         "_event_source_validation_profile",
-        lambda _conn: {
+        lambda _conn, **_kwargs: {
             "id": "profile-1",
             "primary_provider_id": "provider-1",
             "primary_model_id": "model-1",
@@ -42,7 +42,7 @@ def test_validator_version_changes_with_profile(monkeypatch):
         "prompt_id": "prompt-1",
         "updated_at": "2026-09-20T00:00:00+00:00",
     }
-    monkeypatch.setattr(worker, "_event_source_validation_profile", lambda _conn: profile)
+    monkeypatch.setattr(worker, "_event_source_validation_profile", lambda _conn, **_kwargs: profile)
     event = {"title": "Incident", "entity": "Example", "kind": "breach"}
     first = worker._event_source_validator_version(object(), event)
     profile["primary_model_id"] = "model-2"

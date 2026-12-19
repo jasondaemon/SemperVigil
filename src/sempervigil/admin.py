@@ -7,10 +7,11 @@ import time
 import threading
 import urllib.request
 import hashlib
+from contextlib import closing
 from typing import Any
 from pathlib import Path
 
-from fastapi import Body, APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import Body, APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 try:
@@ -19,9 +20,13 @@ except Exception:  # noqa: BLE001
     ProxyHeadersMiddleware = None
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from pydantic import BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter, ValidationError
 import psycopg
 
+from . import event_attention as _event_attention
+from .db import get_db_url
+from .source_operations_api import router as source_operations_router
+from .source_operations_api import set_activation as set_source_activation
 from .config import (
     ConfigError,
     bootstrap_cve_settings,
@@ -40,6 +45,9 @@ from .config import (
     set_runtime_config,
 )
 from .admin_ui import TEMPLATES, ui_router
+from .analyst_metadata_api import router as analyst_metadata_router
+from .research_editorial_api import router as research_editorial_router
+from .inference_config_api import router as inference_config_router
 from .fsinit import build_default_paths, ensure_runtime_dirs, set_umask_from_env
 from .utils import parse_log_line, utc_now_iso
 from .worker import (
@@ -84,6 +92,7 @@ from .storage import (
     get_source_ingest_state_counts,
     get_stale_job_stats,
     get_public_metrics_daily_counts,
+    get_public_openai_token_totals,
     mark_build_dirty,
     enqueue_build_site_if_needed,
 )
@@ -560,6 +569,11 @@ class JobRequest(BaseModel):
 
 class RuntimeConfigRequest(BaseModel):
     config: dict
+
+
+class IllustrationSettingsRequest(BaseModel):
+    paused: bool
+    monthly_budget_usd: float | None = Field(default=None, gt=0, le=90, allow_inf_nan=False)
 
 
 class CveSettingsRequest(BaseModel):
@@ -1363,6 +1377,7 @@ def public_metrics_daily(days: int = 14) -> dict[str, object]:
         "days": safe_days,
         "generated_at": utc_now_iso(),
         "rows": rows,
+        "llm_tokens": get_public_openai_token_totals(conn, days=safe_days),
     }
 
 @app.post("/admin/api/dashboard/reset_failures", dependencies=[Depends(_require_admin_token)])
@@ -1563,6 +1578,8 @@ def dashboard_queue_missing(payload: dict[str, object]) -> dict[str, object]:
         )
         return {"status": "queued", "queued": queued, "skipped": skipped, "total": len(cve_ids)}
     if kind == "cve_kev":
+        if not get_cve_settings(conn).get("kev_enabled", True):
+            raise HTTPException(status_code=409, detail="kev_disabled")
         limit = int(payload.get("limit") or 500)
         cve_ids = list_cve_ids_needing_kev_check(conn, limit=limit)
         for cve_id in cve_ids:
@@ -2863,19 +2880,8 @@ def sources_fetch_missing(source_id: str) -> dict[str, object]:
     dependencies=[Depends(_require_admin_token)],
 )
 def sources_resume(source_id: str) -> dict[str, object]:
-    conn = _get_conn()
-    source = get_source(conn, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="source_not_found")
-    conn.execute(
-        """
-        UPDATE sources
-        SET enabled = 1, pause_until = NULL, paused_reason = NULL, updated_at = %s
-        WHERE id = %s
-        """,
-        (utc_now_iso(), source_id),
-    )
-    conn.commit()
+    with closing(_get_conn()) as conn:
+        set_source_activation(conn, source_id, True)
     return {"status": "ok", "source_id": source_id}
 
 
@@ -4414,23 +4420,32 @@ def api_article_fetch(article_id: int) -> dict[str, object]:
 
 
 @app.post("/admin/api/articles/{article_id}/summarize", dependencies=[Depends(_require_admin_token)])
-def api_article_summarize(article_id: int) -> dict[str, object]:
+def api_article_summarize(article_id: int, summary_revision_id: str | None = None) -> dict[str, object]:
     conn = _get_conn()
     article = get_article_by_id(conn, int(article_id))
     if not article:
         raise HTTPException(status_code=404, detail="article_not_found")
-    profile, reason = get_active_profile_for_stage(conn, "summarize_article")
-    if not profile:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Summarization disabled: {reason}",
-        )
+    if summary_revision_id is not None:
+        from .services.inference_config import get_current
+
+        if get_current(conn, "summarize_article")["revision_id"] != summary_revision_id:
+            raise HTTPException(409, "summary_revision_not_current")
+    else:
+        profile, reason = get_active_profile_for_stage(conn, "summarize_article")
+        if not profile:
+            raise HTTPException(status_code=400, detail=f"Summarization disabled: {reason}")
     existing = get_pending_article_job_id(conn, "summarize_article_llm", int(article_id))
     if existing:
         return {"status": "already_queued", "job_id": existing}
     payload = {"article_id": int(article_id), "source_id": article.get("source_id")}
-    payload["profile_id"] = profile.get("id")
-    job_id = enqueue_job(conn, "summarize_article_llm", payload)
+    if summary_revision_id is not None:
+        payload["summary_revision_id"] = summary_revision_id
+    else:
+        payload["profile_id"] = profile.get("id")
+    if summary_revision_id is not None:
+        job_id = enqueue_job(conn, "summarize_article_llm", payload, dedupe=True)
+    else:
+        job_id = enqueue_job(conn, "summarize_article_llm", payload)
     return {"status": "queued", "job_id": job_id}
 
 
@@ -5132,7 +5147,154 @@ def _normalize_model_payload(payload: ModelRequest) -> dict[str, object]:
 
 
 app.include_router(ui_router(_require_admin_token), prefix="/ui")
+app.include_router(source_operations_router(_get_conn))
 app.include_router(ai_router)
+app.include_router(inference_config_router(_require_admin_token, _get_conn))
+app.include_router(analyst_metadata_router(_get_conn))
+app.include_router(research_editorial_router(_get_conn))
+podcasts_enabled = os.getenv("SV_PODCASTS_ENABLED") == "1"
+
+if podcasts_enabled:
+    from . import podcast_api
+
+    def podcast_connection():
+        return psycopg.connect(get_db_url(), application_name="sempervigil-podcast")
+
+    app.include_router(podcast_api.audition_share_router())
+    for podcast_role in ("WRITER", "REVIEW", "AUDIO"):
+        app.include_router(podcast_api.router(podcast_connection, role=podcast_role))
+if _event_attention.enabled():
+    from .event_attention_api import router as event_attention_router
+
+    app.include_router(event_attention_router(_event_attention.connect))
+
+if os.environ.get("SV_ENV") == "dev" and os.environ.get("SV_BREACH_MCP_ENABLED") == "1":
+    from .breach_api import read_session as breach_read_session, router as breach_mcp_router
+
+    app.include_router(breach_mcp_router(lambda: breach_read_session(get_db_url())))
+
+if os.environ.get("SV_ADMIN_OIDC_ENABLED") == "1":
+    from pathlib import Path
+
+    from .admin_content_api import router as admin_content_router, source_acquisition_activity
+    from .admin_oidc import AdminOIDC, OIDCSettings
+    from .admin_research_api import router as admin_research_router
+    from .admin_workspace_api import router as admin_workspace_router
+    from .admin_workspace_ui import mount_workspace
+
+    browser_auth = AdminOIDC(OIDCSettings.from_env())
+    app.include_router(browser_auth.router)
+    app.include_router(admin_workspace_router(browser_auth.require_session, _get_conn))
+    def workspace_content_connection():
+        # The content router must set isolation before the first database read.
+        return psycopg.connect(get_db_url(), application_name="sempervigil-admin-content")
+
+    if podcasts_enabled:
+        app.include_router(podcast_api.router(podcast_connection, require_session=browser_auth.require_session))
+    app.include_router(admin_research_router(browser_auth.require_session, workspace_content_connection))
+    from . import admin_editorial_events
+
+    if admin_editorial_events.enabled():
+        app.include_router(admin_editorial_events.router(browser_auth.require_session, workspace_content_connection))
+    app.include_router(admin_content_router(browser_auth.require_session, workspace_content_connection))
+    app.include_router(admin_content_router(
+        browser_auth.require_session, workspace_content_connection, prefix="/api/v1/admin-workspace/content",
+    ))
+    app.include_router(inference_config_router(
+        browser_auth.require_session,
+        _get_conn,
+        prefix="/api/v1/admin-workspace/inference-config",
+        browser_actor=lambda request: browser_auth.require_session(request).subject,
+    ))
+    workspace_settings = APIRouter(
+        prefix="/api/v1/admin-workspace/settings",
+        dependencies=[Depends(browser_auth.require_session)],
+    )
+
+    @workspace_settings.get("/sources")
+    def workspace_sources(
+        response: Response, page: int = Query(1, ge=1, le=2**31 - 1), page_size: int = Query(25, ge=1, le=100),
+    ) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        fields = ("id", "name", "kind", "url", "enabled", "interval_minutes", "tags",
+                  "pause_until", "paused_reason", "last_successful_poll_at", "last_article_at")
+        with closing(workspace_content_connection()) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            conn.execute("SET LOCAL statement_timeout = '5s'")
+            total = conn.execute("SELECT count(*) FROM sources").fetchone()[0]
+            sources = list_sources(conn, limit=page_size, offset=(page - 1) * page_size,
+                                   include_operations=False)
+            counts = source_acquisition_activity(
+                conn, [str(item["id"]) for item in sources], datetime.now(timezone.utc),
+            )
+            return {"total": total, "page": page, "page_size": page_size, "sources": [
+                {**{field: item.get(field) for field in fields},
+                 "articles_acquired_today": counts.get(str(item["id"]), (0, 0))[0],
+                 "articles_acquired_per_day": counts.get(str(item["id"]), (0, 0.0))[1],
+                 "tactics": [{"kind": tactic.tactic_type, "priority": tactic.priority, "enabled": tactic.enabled}
+                             for tactic in list_tactics(conn, str(item["id"]))]}
+                for item in sources
+            ]}
+
+    @workspace_settings.post("/sources", status_code=201)
+    def workspace_source_create(payload: SourceRequest) -> dict[str, object]:
+        if payload.model_fields_set - {"name", "kind", "url", "interval_minutes"}:
+            raise HTTPException(422, "unsupported_source_settings")
+        if payload.kind not in {"rss", "html_index"}:
+            raise HTTPException(422, "unsupported_source_kind")
+        try:
+            url = TypeAdapter(AnyHttpUrl).validate_python(payload.url)
+        except ValidationError:
+            raise HTTPException(422, "source_requires_http_url")
+        if url.username is not None or url.password is not None:
+            raise HTTPException(422, "source_url_credentials_not_allowed")
+        if not payload.name or not payload.name.strip():
+            raise HTTPException(422, "source_requires_name")
+        if payload.interval_minutes is None or payload.interval_minutes < 1:
+            raise HTTPException(422, "source_requires_positive_poll_interval")
+        item = sources_create(payload.model_copy(update={"enabled": False}), None)
+        return {"id": item["id"]}
+
+    @workspace_settings.post("/sources/{source_id}/resume")
+    def workspace_source_resume(source_id: str) -> dict[str, object]:
+        return sources_resume(source_id)
+
+    @workspace_settings.post("/sources/{source_id}/test")
+    def workspace_source_test(source_id: str) -> dict[str, object]:
+        result = sources_test(source_id, None)
+        fields = ("status", "http_status", "found_count", "accepted_count")
+        return {**{key: result.get(key) for key in fields}, "extraction_samples": [
+            {key: sample.get(key) for key in ("char_count", "passed_min_chars", "method")}
+            for sample in result.get("extraction_samples", []) if "char_count" in sample
+        ]}
+
+    @workspace_settings.put("/sources/{source_id}")
+    def workspace_source_update(source_id: str, payload: SourceRequest) -> dict[str, object]:
+        if payload.model_fields_set - {"name", "enabled", "interval_minutes"}:
+            raise HTTPException(422, "unsupported_source_settings")
+        item = sources_update(source_id, payload, None)
+        return {field: item.get(field) for field in ("id", "name", "enabled", "interval_minutes")}
+
+    workspace_settings.add_api_route("/cve", cve_settings_get, methods=["GET"])
+    workspace_settings.add_api_route("/cve", cve_settings_set, methods=["PUT"])
+
+    @workspace_settings.put("/illustrations")
+    def workspace_illustration_settings(payload: IllustrationSettingsRequest) -> dict[str, object]:
+        from .article_illustration import SETTINGS_KEY
+
+        settings = payload.model_dump()
+        set_setting(_get_conn(), SETTINGS_KEY, settings)
+        return settings
+
+    app.include_router(workspace_settings)
+    breaches_enabled = os.environ.get("SV_ENV") == "dev" and os.environ.get("SV_ADMIN_BREACHES_ENABLED") == "1"
+    if breaches_enabled:
+        from .admin_breaches_api import router as admin_breaches_router
+
+        app.include_router(admin_breaches_router(browser_auth.require_session, workspace_content_connection))
+    mount_workspace(app, Path(__file__).resolve().parents[2] / "admin-web" / "dist",
+                    breaches_enabled=breaches_enabled, editorial_enabled=admin_editorial_events.enabled(),
+                    podcasts_enabled=podcasts_enabled)
 
 
 def _enqueue_daily_brief(conn, payload: DailyBriefRequest) -> dict[str, str]:

@@ -11,7 +11,8 @@ from sempervigil import event_assessment_cache as cache, event_review as review
 from sempervigil import event_review_jobs as jobs, worker, admin
 from sempervigil.services import ai_service
 from test_event_review import database, get_packet, resign
-from test_event_assessment import configured
+from test_event_assessment import completion_response, configured
+from sempervigil.llm import router as llm_router
 from test_event_review_jobs import Connection
 
 pytestmark = pytest.mark.offline
@@ -199,8 +200,8 @@ def test_scoped_real_dispatch_one_call_or_stale_rejection(monkeypatch, tmp_path,
     monkeypatch.setattr(worker, "is_job_canceled", lambda *a: False)
     run, _ = completion(packet, value)
     output = run("")
-    router = Mock(return_value={"parsed": output, "schema_valid": True})
-    monkeypatch.setattr(worker, "run_profile", router)
+    router = Mock(return_value=completion_response(output))
+    monkeypatch.setattr(llm_router, "_http_request", router)
     for name in ("mark_build_dirty", "update_event_report", "_handle_event_report_llm"):
         monkeypatch.setattr(worker, name, Mock(side_effect=AssertionError("must not publish")))
     job = SimpleNamespace(id="test", job_type=jobs.JOB_TYPE,
@@ -221,8 +222,8 @@ def test_scoped_real_dispatch_one_call_or_stale_rejection(monkeypatch, tmp_path,
         again = worker.run_claimed_job(None, None, job, logging.getLogger())
         assert again["model_cache_hit"] and again["artifact"] == result["artifact"]
         router.assert_called_once()
-        assert router.call_args.args[1] == "scoped-profile"
-        assert json.loads(router.call_args.args[2])["incident_scope"]["scope_status"] == "proposal_only"
+        sent = router.call_args.args[3]["messages"][1]["content"]
+        assert json.loads(sent)["incident_scope"]["scope_status"] == "proposal_only"
         worker.insert_llm_run.assert_called_once()
 
 

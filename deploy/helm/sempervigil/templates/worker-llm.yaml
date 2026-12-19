@@ -88,6 +88,13 @@ spec:
                   key: {{ default "url" .Values.externalDatabase.urlKey }}
             - name: SV_WORKER_QUEUE
               value: "llm_local"
+            {{- if .Values.workerLlm.inferenceRevisionsEnabled }}
+            {{- if ne (toString .Values.env.SV_OPENAI_MONTHLY_BUDGET_USD) "90" }}
+            {{- fail "workerLlm.inferenceRevisionsEnabled requires the canonical USD 90 monthly budget" }}
+            {{- end }}
+            - name: SV_INFERENCE_REVISIONS_ENABLED
+              value: "1"
+            {{- end }}
             - name: SV_WORKER_SCHEDULER_HOOKS_ENABLED
               value: "0"
             - name: SV_DAILY_BRIEF_MODE

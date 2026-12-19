@@ -1,0 +1,44 @@
+.platform-workflow {
+  max-width: 68rem;
+  line-height: 1.55;
+}
+
+.platform-flow-diagram {
+  margin: 1rem 0;
+}
+
+.platform-flow-diagram ol {
+  display: grid;
+  gap: 0.65rem;
+  padding-inline-start: 2rem;
+}
+
+.platform-flow-diagram li,
+.platform-flow-diagram aside {
+  border: 1px solid var(--line, #c9d6da);
+  border-inline-start: 0.3rem solid #175a53;
+  padding: 0.5rem 0.75rem;
+  background: #fff;
+}
+
+.platform-flow-diagram li span {
+  display: block;
+}
+
+.platform-flow-diagram aside {
+  margin-inline-start: 2rem;
+  border-inline-start-style: dashed;
+}
+
+.platform-stage {
+  padding-block: 0.5rem;
+  border-block-end: 1px solid var(--line, #c9d6da);
+}
+
+.platform-workflow dt {
+  font-weight: 650;
+}
+
+.platform-workflow dd {
+  margin: 0 0 0.65rem;
+}

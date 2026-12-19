@@ -1,15 +1,16 @@
-"""Bounded private Qwen comparison; never updates articles or publication state."""
+"""Bounded private applicability comparison; never updates articles or publication state."""
 
 import os
 import time
 
 from . import article_applicability as contract
 from .investigation import _version
-from .services.ai_service import get_active_profile_for_stage, get_model, get_provider
+from . import private_review_transport as transport
+from .services.ai_service import get_active_profile_for_stage, get_model, get_profile, get_provider
 from .storage import enqueue_job, get_article_by_id, insert_llm_run, update_job_result
 
 JOB_TYPE = "article_applicability_private"
-PARAMS = {"temperature": 0, "max_tokens": 2048}
+MAX_TOKENS = 2048
 
 
 def require_enabled() -> None:
@@ -18,21 +19,25 @@ def require_enabled() -> None:
 
 
 def configuration(conn) -> tuple[dict, dict, dict, str]:
-    profile = get_active_profile_for_stage(conn, "article_context_pack")
+    profile_id = os.environ.get("SV_PRIVATE_ARTICLE_CONTEXT_PROFILE_ID", "").strip()
+    if profile_id:
+        profile = get_profile(conn, profile_id)
+        if profile and not profile.get("is_enabled"):
+            profile = None
+    else:
+        profile = get_active_profile_for_stage(conn, "article_context_pack")
     if isinstance(profile, tuple):
         profile = profile[0]
     if not profile:
         raise ValueError("article_applicability_profile_missing")
     model = get_model(conn, profile["primary_model_id"]) or {}
     provider = get_provider(conn, profile["primary_provider_id"]) or {}
-    if (not str(model.get("model_name", "")).startswith("ollama/")
-            or provider.get("type") != "ollama_native" or not provider.get("base_url")):
-        raise ValueError("article_applicability_requires_local_model")
+    transport.require_configuration(profile, model, provider)
     generation = _version({
-        "workflow": contract.WORKFLOW, "params": PARAMS,
+        "workflow": contract.WORKFLOW, "max_completion_tokens": MAX_TOKENS,
         "profile": profile["id"], "model": model["id"],
         "model_name": model["model_name"], "provider": provider["id"],
-        "base_url": provider["base_url"],
+        "base_url": provider["base_url"], "timeout_s": provider.get("timeout_s"),
         "revisions": [str(x.get("updated_at") or "") for x in (profile, model, provider)],
         "prompt": contract.PROMPT, "schema": contract.schema(),
     })
@@ -72,8 +77,6 @@ def submit(conn, article_ids: list[int]) -> str:
 
 
 def complete(conn, job_id: str, request: dict) -> str:
-    from .llm.router import _call_ollama_native
-
     require_enabled()
     _, model, provider, generation = configuration(conn)
     if generation != request["generation"]:
@@ -82,12 +85,9 @@ def complete(conn, job_id: str, request: dict) -> str:
     raw = ""
     error = None
     try:
-        raw = _call_ollama_native(
-            provider["base_url"], model["model_name"],
-            [{"role": "system", "content": request["prompt"]},
-             {"role": "user", "content": request["input"]}],
-            PARAMS, provider,
-            context={"stage": JOB_TYPE, "job_id": job_id, "no_retry": True},
+        raw = transport.complete(
+            conn, job_id=job_id, stage=JOB_TYPE, model=model, provider=provider,
+            system=request["prompt"], text=request["input"], max_tokens=MAX_TOKENS,
             response_format={"type": "json_schema", "json_schema": {
                 "name": "article_applicability", "strict": True, "schema": request["schema"]}},
         )

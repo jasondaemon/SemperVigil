@@ -1,5 +1,6 @@
 """Local HTTP only: enforce wall deadlines in worker threads and never retry."""
 import concurrent.futures
+from dataclasses import dataclass
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -8,6 +9,31 @@ import time
 import pytest
 from sempervigil import event_report_transport as transport
 pytestmark = pytest.mark.offline
+
+
+@dataclass
+class FixtureAdmission:
+    call_id: str = "fixture-reservation"
+    request_digest: str = "fixture-digest"
+
+
+@pytest.fixture
+def parent_budget(monkeypatch):
+    from sempervigil import openai_budget
+    from sempervigil.llm import router
+
+    calls = []
+    def reserve(url, payload, stage):
+        calls.append("reserved")
+        return FixtureAdmission()
+
+    def finish(call_id, response, **kwargs):
+        assert call_id == "fixture-reservation"
+        calls.append("settled")
+
+    monkeypatch.setattr(router, "reserve_openai_request", reserve, raising=False)
+    monkeypatch.setattr(openai_budget, "finish", finish)
+    return calls
 
 
 @pytest.mark.parametrize('seconds', [60, 120, 179, 241, float('inf'), True])
@@ -28,7 +54,13 @@ def test_versioned_policy_bounds(monkeypatch):
 
 
 @pytest.mark.parametrize('behavior', ['success', 'headers_stall', 'trickle', 'inflight_authority'])
-def test_transport_process_enforces_absolute_deadline_in_thread(behavior, monkeypatch):
+def test_transport_process_enforces_absolute_deadline_in_thread(behavior, monkeypatch, parent_budget):
+    # Exercise the process deadline over loopback without accepting fixture
+    # endpoints or fixture admissions in the production child.
+    child = transport._CHILD.replace(
+        ",\n                                 admission=OpenAIAdmission(**q['admission'])", "",
+    ).replace("q = json.load(sys.stdin)", "q = json.load(sys.stdin)\n        q['context']['private_evidence'] = False")
+    monkeypatch.setattr(transport, '_CHILD', child)
     calls = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
@@ -69,6 +101,9 @@ def test_transport_process_enforces_absolute_deadline_in_thread(behavior, monkey
                 with pytest.raises(TimeoutError, match='unknown_usage'): task.result(timeout=5)
                 assert time.monotonic() - started < 3.5
         assert len(calls) == 1
+        assert parent_budget == (
+            ["reserved", "settled"] if behavior in ("success", "inflight_authority") else ["reserved"]
+        )
         assert provider['timeout_s'] == 60  # scoped copy, no global provider mutation
     finally:
         server.shutdown(); server.server_close()
@@ -104,7 +139,7 @@ def test_expired_child_authorization_is_instrumented_zero_http():
                            {'type': 'openai_compatible', 'name': 'fixture', 'base_url': 'http://127.0.0.1:1'},
                            seconds=5, stage='fixture', authorized_until=time.time()-1)
     assert failure.value.proof['kind'] == 'instrumented_authority'
-    assert failure.value.proof['failure_stage'] == 'child_authorization_deadline'
+    assert failure.value.proof['failure_stage'] == 'authorization_deadline_before_spawn'
 
 
 def test_router_startup_work_cannot_cross_authorized_http_start(monkeypatch):
@@ -121,7 +156,7 @@ def test_router_startup_work_cannot_cross_authorized_http_start(monkeypatch):
 
 
 
-def test_child_environment_excludes_unrelated_secrets_and_logs(monkeypatch):
+def test_child_environment_excludes_unrelated_secrets_and_logs(monkeypatch, parent_budget):
     for key in ('SV_DB_URL', 'SV_MASTER_KEY', 'SV_OPENAI_LOG_FILE', 'UNRELATED_SECRET', 'HTTP_PROXY'):
         monkeypatch.setenv(key, 'synthetic-sensitive-test-value')
     monkeypatch.setenv('SSL_CERT_FILE', '/synthetic/certs.pem')
@@ -130,6 +165,8 @@ def test_child_environment_excludes_unrelated_secrets_and_logs(monkeypatch):
         returncode = 0
         args = []
         def communicate(self, input=None, timeout=None):
+            assert parent_budget == ["reserved"]
+            assert json.loads(input)["admission"]["call_id"] == "fixture-reservation"
             return (b'{"response":{"usage":{"total_tokens":1}}}', b'')
         def poll(self): return 0
     def spawn(*args, **kwargs):
@@ -139,6 +176,7 @@ def test_child_environment_excludes_unrelated_secrets_and_logs(monkeypatch):
     assert set(seen[0]) <= set(transport.CHILD_ENV_KEYS) | {'PYTHONPATH', 'PYTHONIOENCODING', 'PYTHONUTF8'}
     assert seen[0]['SSL_CERT_FILE'] == '/synthetic/certs.pem'
     assert not any('synthetic-sensitive-test-value' in str(v) for v in seen[0].values())
+    assert parent_budget == ["reserved", "settled"]
 
 
 def test_expired_completion_window_never_spawns(monkeypatch):
@@ -147,3 +185,17 @@ def test_expired_completion_window_never_spawns(monkeypatch):
     with pytest.raises(PreTransportFailure):
         transport.complete('https://example.invalid', {}, {}, {}, seconds=180, stage='fixture',
                            completion_until=time.time()-1)
+
+
+def test_budget_denial_never_spawns(monkeypatch):
+    from sempervigil import openai_budget
+    from sempervigil.llm import router
+
+    def deny(*args):
+        raise openai_budget.BudgetExceeded("denied")
+
+    monkeypatch.setattr(router, 'reserve_openai_request', deny)
+    monkeypatch.setattr(transport.subprocess, 'Popen', lambda *a, **k: pytest.fail('spawn after denial'))
+    with pytest.raises(openai_budget.BudgetExceeded):
+        transport.complete('https://api.openai.com/v1/chat/completions', {}, {'model': 'fixture'}, {},
+                           seconds=180, stage='fixture')

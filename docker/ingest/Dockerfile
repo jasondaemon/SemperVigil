@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS admin-web
+WORKDIR /build/admin-web
+COPY admin-web/package.json admin-web/package-lock.json ./
+RUN npm ci
+COPY admin-web/ ./
+RUN npm run build
+
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
@@ -10,10 +17,11 @@ ARG SV_GID=1000
 
 WORKDIR /app
 COPY . /app
+COPY --from=admin-web /build/admin-web/dist /app/admin-web/dist
 
 # System tools (curl for debugging)
 RUN apt-get update -o Acquire::Retries=3 \
- && apt-get install -y --no-install-recommends --fix-missing curl \
+ && apt-get install -y --no-install-recommends --fix-missing curl webp \
  && rm -rf /var/lib/apt/lists/*
 
 # Install SemperVigil + deps (from pyproject.toml)

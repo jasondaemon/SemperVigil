@@ -1,0 +1,126 @@
+{% extends "admin/base.html" %}
+{% set nav_active = "system" %}
+{% set nav_subactive = "ai_config" %}
+{% block content %}
+<section class="panel form-section">
+  <h2>AI Configuration</h2>
+  <label for="inference-stage">Pipeline stage</label>
+  <select id="inference-stage">
+    <option value="summarize_article">Article summary</option>
+    <option value="article_context_pack">Article context pack</option>
+    <option value="article_enrich_products">Article products</option>
+    <option value="cve_enrich_products">CVE products</option>
+    <option value="article_enrich_threat_actors">Article threat actors</option>
+    <option value="cve_enrich_threat_actors">CVE threat actors</option>
+  </select>
+  <p id="inference-current" aria-live="polite"></p>
+  <div class="actions">
+    <button type="button" class="btn secondary" id="inference-reload">Reload current settings</button>
+    <a href="/ui/ai/legacy">Providers, credentials, and other stages</a>
+  </div>
+  <p id="inference-status" role="status"></p>
+</section>
+
+<section class="panel form-section">
+  <h3>Edit configuration</h3>
+  <label for="inference-revision">Configuration to edit and evaluate</label>
+  <select id="inference-revision"><option value="">Current settings</option></select>
+  <p id="inference-selection" class="muted"></p>
+  <form id="inference-draft-form">
+    <div class="form-grid">
+      <div>
+        <label for="inference-name">Draft name</label>
+        <input id="inference-name" type="text" required>
+      </div>
+      <div>
+        <label for="inference-model">Candidate model</label>
+        <select id="inference-model"><option value="gpt-6-luna">GPT-6 Luna</option></select>
+      </div>
+      <div>
+        <label for="inference-output-limit">Maximum output tokens</label>
+        <input id="inference-output-limit" type="number" min="1" step="1">
+      </div>
+      <div>
+        <label for="inference-input-limit">Maximum input characters</label>
+        <input id="inference-input-limit" type="number" min="1" max="50000" step="1" placeholder="50000">
+      </div>
+    </div>
+    <label for="inference-system-prompt">System instructions</label>
+    <textarea id="inference-system-prompt" rows="6" spellcheck="false"></textarea>
+    <label for="inference-user-prompt">User prompt template</label>
+    <textarea id="inference-user-prompt" rows="6" spellcheck="false"></textarea>
+    <details class="advanced" id="inference-advanced">
+      <summary>Advanced snapshot JSON</summary>
+      <label for="inference-snapshot">Complete configuration snapshot</label>
+      <textarea id="inference-snapshot" rows="12" spellcheck="false"></textarea>
+      <button type="button" class="btn secondary" id="inference-apply">Apply JSON to editor</button>
+    </details>
+    <div class="actions">
+      <button type="submit" class="btn" id="inference-save">Save draft</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel form-section">
+  <h3>Compare outputs</h3>
+  <p id="inference-evaluation-help" class="muted"></p>
+  <form id="inference-search-form">
+    <label for="inference-query">Find stored articles</label>
+    <input id="inference-query" type="search" maxlength="120" placeholder="Search by title">
+    <button type="submit" class="btn secondary">Search</button>
+    <label for="inference-article">Evaluation article</label>
+    <select id="inference-article"><option value="">Choose an article</option></select>
+    <p id="inference-article-status" class="muted" aria-live="polite"></p>
+  </form>
+  <form id="inference-evaluation-form">
+    <details class="advanced" id="inference-fixture-options">
+      <summary id="inference-fixture-label">Use a text sample</summary>
+      <label for="inference-fixture">Sample text</label>
+      <textarea id="inference-fixture" rows="5" maxlength="50000"></textarea>
+      <div id="inference-extraction-fields" hidden>
+        <p>Leave the expected results empty for a sample with no matches. Activation requires a passing sample with matches and another without matches.</p>
+        <div id="inference-expected-items"></div>
+        <button type="button" class="btn secondary" id="inference-add-item">Add expected result</button>
+      </div>
+    </details>
+    <div class="actions">
+      <button type="submit" class="btn" id="inference-evaluate">Evaluate saved revision</button>
+      <button type="button" class="btn secondary" id="inference-saved-evaluation">Load latest result</button>
+    </div>
+  </form>
+  <p id="inference-result" aria-live="polite"></p>
+  <div id="inference-comparison" hidden>
+    <div class="form-grid">
+      <div>
+        <h4>Stored baseline</h4>
+        <p id="inference-baseline-model" class="muted"></p>
+        <div id="inference-baseline"></div>
+      </div>
+      <div>
+        <h4>Candidate output</h4>
+        <div id="inference-output"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="panel form-section">
+  <h3>Activate or roll back</h3>
+  <p id="inference-transition-help" class="muted"></p>
+  <form id="inference-transition-form">
+    <label for="inference-reason">Reason for changing the active revision</label>
+    <input id="inference-reason" type="text" maxlength="1000" required>
+    <div class="actions">
+      <button type="submit" class="btn" value="activate" id="inference-activate">Activate selected revision</button>
+      <button type="submit" class="btn secondary" value="rollback" id="inference-rollback">Roll back to selected revision</button>
+      <button type="submit" class="btn secondary" value="legacy" id="inference-legacy">Restore existing routing</button>
+    </div>
+  </form>
+  <details>
+    <summary>Activation history</summary>
+    <p id="inference-audit-empty" class="muted"></p>
+    <ul id="inference-audit"></ul>
+  </details>
+</section>
+<script defer src="/ui/static/admin/inference-revisions.js"></script>
+{% endblock %}

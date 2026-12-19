@@ -27,6 +27,7 @@ from bs4 import BeautifulSoup
 
 from .feed_inventory import PUBLIC_FEED_EXCLUDED_SOURCE_IDS, list_feed_content_inventory
 from .article_enrichment import validated_output as validated_article_output
+from .article_inference_input import article_content, render_article_input
 
 from .config import (
     ConfigError,
@@ -117,6 +118,7 @@ from .storage import (
     list_article_ids_missing_content_all,
     list_article_ids_missing_summary,
     list_article_ids_missing_context_pack,
+    CONTEXT_AUTO_RETRY_HOLD,
     list_article_ids_ready_for_summary_all,
     list_products_for_article,
     list_article_ids_for_source_since,
@@ -202,6 +204,9 @@ from .utils import (
 )
 
 WORKER_JOB_TYPES = [
+    "summarize_breach_report_llm",
+    "breach_check",
+    "generate_article_illustration",
     "ingest_source",
     "ingest_due_sources",
     "test_source",
@@ -230,6 +235,7 @@ WORKER_JOB_TYPES = [
     "event_review_private",
     "article_review_private",
     "article_applicability_private",
+    "article_metadata_publish",
     "event_ledger_compose",
     "event_source_report",
     "event_fact_curate",
@@ -246,6 +252,7 @@ WORKER_JOB_TYPES = [
 QUEUE_WORKER_TYPES = {
     "discovery": ["ingest_due_sources", "test_source", "cve_sync", "source_acquire", "smoke_test"],
     "fetch": [
+        "breach_check",
         "ingest_source",
         "fetch_article_content",
         "cve_enrich_kev",
@@ -264,6 +271,7 @@ QUEUE_WORKER_TYPES = {
     ],
     "llm_local": [
         "summarize_article_llm",
+        "summarize_breach_report_llm",
         "summarize_article_context_llm",
         "derive_events_from_articles",
         "legacy_event_revalidate",
@@ -275,6 +283,7 @@ QUEUE_WORKER_TYPES = {
         "event_review_private",
         "article_review_private",
         "article_applicability_private",
+        "article_metadata_publish",
         "enrich_event_summary_llm",
         "article_products_backfill",
         "article_threat_actors_backfill",
@@ -283,6 +292,7 @@ QUEUE_WORKER_TYPES = {
     "openai": ["build_daily_brief", "event_source_report", "event_ledger_compose", "event_fact_curate",
                "event_composition_audit", "event_composition_repair"],
     "build": ["write_article_markdown"],
+    "illustrations": ["generate_article_illustration"],
 }
 
 _AUTO_CATCHUP_JOB_TYPES = {
@@ -300,6 +310,9 @@ _AUTO_CATCHUP_BATCH_LIMIT = 200
 _AUTO_CATCHUP_LEASE = "auto_catchup_enqueue"
 _RUN_ONCE_IDLE = 3
 HANDLED_JOB_TYPES = {
+    "summarize_breach_report_llm",
+    "breach_check",
+    "generate_article_illustration",
     "event_source_report",
     "ingest_source",
     "ingest_due_sources",
@@ -329,6 +342,7 @@ HANDLED_JOB_TYPES = {
     "event_review_private",
     "article_review_private",
     "article_applicability_private",
+    "article_metadata_publish",
     "event_ledger_compose",
     "event_fact_curate",
     "event_composition_audit",
@@ -440,10 +454,24 @@ def _is_article_suppressed(meta_json: object) -> bool:
 
 def _is_public_feed_article(article: dict[str, object]) -> bool:
     source_id = str(article.get("source_id") or "").strip()
+    if source_id == "sempervigil-research" and not _approved_research(article):
+        return False
     return (
         source_id not in PUBLIC_FEED_EXCLUDED_SOURCE_IDS
         and not _is_article_suppressed(article.get("meta_json"))
     )
+
+
+def _approved_research(article: dict[str, object]) -> dict:
+    if article.get("source_id") != "sempervigil-research":
+        return {}
+    raw = article.get("meta_json")
+    try:
+        metadata = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    research = metadata.get("primary_research") if isinstance(metadata, dict) else None
+    return research if isinstance(research, dict) and research.get("state") == "approved_for_publication" else {}
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -470,7 +498,9 @@ _LLM_JOB_TYPES = {
     "event_source_report",
     "article_review_private",
     "article_applicability_private",
+    "article_metadata_publish",
     "summarize_article_llm",
+    "summarize_breach_report_llm",
     "summarize_article_context_llm",
     "cve_enrich_llm",
     "article_enrich_products",
@@ -600,10 +630,25 @@ def _coerce_profile(value: object) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
+_REVISION_WORKER_STAGES = {
+    "summarize_article_llm": "summarize_article",
+    "summarize_article_context_llm": "article_context_pack",
+    "cve_enrich_llm": "cve_enrich_products",
+    "article_enrich_products": "article_enrich_products",
+    "article_enrich_threat_actors": "article_enrich_threat_actors",
+    "cve_enrich_threat_actors": "cve_enrich_threat_actors",
+}
+
+
 def _resolve_profile_ids_for_job(conn, job) -> list[str]:
     profile_ids: list[str] = []
+    if job.job_type in {"article_review_private", "article_applicability_private"}:
+        private_profile = os.environ.get("SV_PRIVATE_ARTICLE_CONTEXT_PROFILE_ID", "").strip()
+        if private_profile:
+            return [private_profile]
     if job.job_type == "event_review_private" and os.environ.get("SV_EVENT_REVIEW_MODEL_ENABLED") == "1":
-        profile_ids.append(os.environ.get("SV_EVENT_REVIEW_PROFILE_ID", ""))
+        from .event_review_jobs import model_profile_key
+        profile_ids.append(os.environ.get(model_profile_key(job.payload or {}), "").strip())
     payload = job.payload or {}
     payload_profile = payload.get("profile_id")
     if isinstance(payload_profile, str) and payload_profile:
@@ -611,18 +656,13 @@ def _resolve_profile_ids_for_job(conn, job) -> list[str]:
     stage_map = {
         "article_review_private": ["article_context_pack"],
         "article_applicability_private": ["article_context_pack"],
-        "summarize_article_llm": ["summarize_article_llm"],
-        "summarize_article_context_llm": ["article_context_pack"],
-        "cve_enrich_llm": ["cve_enrich_products"],
-        "article_enrich_products": ["article_enrich_products"],
-        "article_enrich_threat_actors": ["article_enrich_threat_actors"],
-        "cve_enrich_threat_actors": ["cve_enrich_threat_actors"],
         "derive_events_from_articles": ["derive_events_from_articles"],
         "enrich_event_summary_llm": ["enrich_event_summary_llm"],
         "event_report_llm": ["event_report_llm", "enrich_event_summary_llm", "summarize_article"],
         "build_daily_brief": ["daily_brief_overall_synthesis"],
     }
-    stages = stage_map.get(job.job_type, [])
+    revision_stage = _REVISION_WORKER_STAGES.get(job.job_type)
+    stages = [revision_stage] if revision_stage else stage_map.get(job.job_type, [])
     for stage in stages:
         profile = _coerce_profile(get_active_profile_for_stage(conn, stage))
         profile_id = profile.get("id") if profile else None
@@ -1090,6 +1130,9 @@ def _build_cve_context_bullets(
     return bullets[:4]
 
 
+_VERIFIED_ARTICLE_TAGS = frozenset({"ai-security", "breach", "compromise", "regulatory"})
+
+
 def _serialize_feed_article_item(
     conn,
     row: dict[str, object],
@@ -1099,6 +1142,7 @@ def _serialize_feed_article_item(
     site_root: str,
     event_keys_map: dict[int, list[str]] | None = None,
     cve_tags_map: dict[int, list[str]] | None = None,
+    verified_tags: set[str] | None = None,
 ) -> dict[str, object]:
     def _parse_ts(value: str | None) -> datetime | None:
         return _parse_feed_ts(value)
@@ -1109,10 +1153,18 @@ def _serialize_feed_article_item(
     nist_family = None
     summary_text = ""
     summary_bullets: list[str] = []
+    summary_tags: set[str] = set()
     summary_llm = row.get("summary_llm")
     if summary_llm:
         parsed_summary = _extract_summary_payload(summary_llm)
         if parsed_summary:
+            tags = parsed_summary.get("tags")
+            if isinstance(tags, list):
+                summary_tags = {tag for tag in tags if isinstance(tag, str)} & {
+                    "incident", "vulnerability", "patch", "malware", "ransomware",
+                    "phishing", "cloud", "identity", "fraud", "policy", "regulatory",
+                    "research", "breach", "compromise", "ai-security",
+                }
             nist_family = parsed_summary.get("nist_family")
             summary_text = str(parsed_summary.get("summary") or "").strip()
             bullets = (
@@ -1124,7 +1176,7 @@ def _serialize_feed_article_item(
             if isinstance(bullets, list):
                 summary_bullets = [
                     str(item).strip() for item in bullets if str(item).strip()
-                ][:8]
+                ][:10]
     if not summary_text:
         summary_text = _extract_summary_text(summary_llm)
     article_id = int(row.get("id") or 0)
@@ -1164,8 +1216,17 @@ def _serialize_feed_article_item(
         event_keys_map = {}
     if cve_tags_map is None:
         cve_tags_map = {}
+    tags = ({tag for tag in (row.get("tags") or "").split(",") if tag}
+            | set(cve_tags_map.get(row.get("id"), [])) | summary_tags)
+    if verified_tags is not None:
+        tags.difference_update(_VERIFIED_ARTICLE_TAGS)
+        tags.update(verified_tags & _VERIFIED_ARTICLE_TAGS)
+    from .content_topics import saved_topics
+
+    topics = saved_topics(conn, "article", str(article_id), row.get("title") or "", summary_text)
     return {
         "kind": "article",
+        **({"topics": topics} if topics is not None else {}),
         "article_id": article_id,
         "id": row.get("id"),
         "title": row.get("title") or "",
@@ -1179,7 +1240,7 @@ def _serialize_feed_article_item(
         "url": row.get("original_url") or "",
         "summary": summary_text,
         "summary_bullets": summary_bullets,
-        "tags": sorted({t for t in (row.get("tags") or "").split(",") if t} | set(cve_tags_map.get(row.get("id"), []))),
+        "tags": sorted(tags),
         "vendor_products": product_links,
         "vendors": vendors,
         "product_items": product_items,
@@ -1362,10 +1423,16 @@ def _load_json_file(path: Path) -> dict[str, object]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+def _write_json_atomic(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps(payload, indent=2)
+    try:
+        if path.read_text(encoding="utf-8") == body:
+            return
+    except FileNotFoundError:
+        pass
     tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.write_text(body, encoding="utf-8")
     tmp_path.replace(path)
 
 
@@ -1377,6 +1444,8 @@ def _build_feed_day_payload(
     tz,
     tz_name: str,
 ) -> dict[str, object]:
+    from .services.article_metadata_publication_read import published_tags
+
     articles = [
         article for article in list_articles_for_day(conn, day_key)
         if _is_public_feed_article(article)
@@ -1396,8 +1465,11 @@ def _build_feed_day_payload(
         }
     event_keys_map = list_event_keys_for_articles(conn, article_ids) if article_ids else {}
     cve_tags_map = list_article_cve_tags(conn, article_ids) if article_ids else {}
-    article_items = [
-        _serialize_feed_article_item(
+    article_items = []
+    for article in articles:
+        article_id = int(article.get("id") or 0)
+        verified_tags = published_tags(conn, article_id) if article_id else None
+        item = _serialize_feed_article_item(
             conn,
             article,
             tz=tz,
@@ -1405,16 +1477,25 @@ def _build_feed_day_payload(
             site_root=site_root,
             event_keys_map=event_keys_map,
             cve_tags_map=cve_tags_map,
+            verified_tags=verified_tags,
         )
-        for article in articles
-    ]
-    for item in article_items:
-        if sectioned_day:
+        tags = item["tags"]
+        if sectioned_day or verified_tags is not None or "regulatory" in tags or "ai-security" in tags:
             item["sections"] = ["news"]
-        regulatory = regulatory_by_article.get(int(item["article_id"]))
-        if regulatory:
+        regulatory = regulatory_by_article.get(article_id)
+        if verified_tags is not None and "regulatory" not in verified_tags:
+            regulatory = None
+        if regulatory or "regulatory" in tags:
             item["sections"].append("regulatory")
+        if regulatory:
             item["regulatory"] = regulatory
+        if "ai-security" in tags:
+            item["sections"].append("ai-security")
+        research = _approved_research(article)
+        if research:
+            item.setdefault("sections", ["news"]).append("research")
+            item["research_sources"] = research.get("references", [])
+        article_items.append(item)
     article_items.sort(key=lambda item: item["_sort"], reverse=True)
     for item in article_items:
         item.pop("_sort", None)
@@ -1584,7 +1665,8 @@ def _refresh_feed_archive_days_locked(
         updated += 1
 
     manifest["days"] = manifest_days if isinstance(manifest_days, dict) else {}
-    manifest["generated_at"] = datetime.now(timezone.utc).isoformat()
+    if updated or removed or not manifest.get("generated_at"):
+        manifest["generated_at"] = datetime.now(timezone.utc).isoformat()
     _write_json_atomic(manifest_path, manifest)
     log_event(
         logger,
@@ -1744,7 +1826,7 @@ def _refresh_feed_data_files(conn, config, logger: logging.Logger) -> dict[str, 
                 if isinstance(bullets, list):
                     summary_bullets = [
                         str(item).strip() for item in bullets if str(item).strip()
-                    ][:8]
+                    ][:10]
         if not summary_text:
             summary_text = _extract_summary_text(summary_llm)
         article_id = int(row.get("id") or 0)
@@ -1840,8 +1922,8 @@ def _refresh_feed_data_files(conn, config, logger: logging.Logger) -> dict[str, 
 
     recent_items = items[: max(min_items, len(today_items))]
 
-    (data_dir / "today.json").write_text(json.dumps(today_items, indent=2), encoding="utf-8")
-    (data_dir / "recent.json").write_text(json.dumps(recent_items, indent=2), encoding="utf-8")
+    _write_json_atomic(data_dir / "today.json", today_items)
+    _write_json_atomic(data_dir / "recent.json", recent_items)
     from .article_hosted_jobs import regulatory_rows
     regulatory_items = [row for row in regulatory_rows(conn)
                         if _is_public_feed_article(get_article_by_id(conn, row["article_id"]) or {})]
@@ -2561,7 +2643,7 @@ def _write_product_data_files(conn, site_root: str, tz_name: str, logger: loggin
         bullets = parsed.get("bullets") or parsed.get("key_points") or parsed.get("tldr") or []
         if not isinstance(bullets, list):
             return []
-        return [str(item).strip() for item in bullets if str(item).strip()][:8]
+        return [str(item).strip() for item in bullets if str(item).strip()][:10]
 
     products = list_products_with_article_counts(conn, limit=200)
     index_items = []
@@ -2859,7 +2941,7 @@ def _write_vendor_product_indexes(
                     if isinstance(bullets, list):
                         summary_bullets = [
                             str(item).strip() for item in bullets if str(item).strip()
-                        ][:8]
+                        ][:10]
                 if len(summary) > 240:
                     summary = summary[:237].rstrip() + "..."
                 product_ids = article_product_ids.get(article_id, set())
@@ -4974,7 +5056,7 @@ def _process_claimed_job(
 
     llm_job_types = _LLM_JOB_TYPES
     try:
-        with _JobHeartbeat(job, lease_seconds if job.job_type in llm_job_types else None):
+        with _JobHeartbeat(job, lease_seconds):
             result = run_claimed_job(conn, config, job, logger)
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
@@ -4983,7 +5065,8 @@ def _process_claimed_job(
         if canceled_now:
             log_event(logger, logging.INFO, "job_canceled", job_id=job.id)
             return 0
-        if job.job_type in llm_job_types and _is_timeout_error(exc):
+        if (job.job_type in llm_job_types and _is_timeout_error(exc)
+                and not _worker_job_has_guarded_attempt(conn, job)):
             timeout_retries = int(config.llm.get("max_timeout_retries", 0) or 0)
             if job.job_type == "build_daily_brief":
                 timeout_retries = 0
@@ -5366,6 +5449,8 @@ def _handle_ingest_source(
             finished_at=finished_at,
             next_due_at=next_due_at,
         )
+        if result.status == "error":
+            raise RuntimeError("source_ingest_failed")
         return {
             "source_id": source.id,
             "status": result.status,
@@ -5836,6 +5921,131 @@ def _handle_fetch_article_content(
     return {"article_id": article_id, "has_full_content": has_full_content}
 
 
+def _pin_worker_revision(conn, job, stage, text):
+    if os.environ.get("SV_INFERENCE_REVISIONS_ENABLED") != "1":
+        return None
+
+    from hashlib import sha256
+
+    from .services.inference_config import pin_job_revision
+
+    digest = sha256(text.encode("utf-8")).hexdigest()
+    revision = pin_job_revision(conn, job.id, stage, digest)
+    if revision is None:
+        return None
+    conn.commit()
+    return revision, digest
+
+
+_GUARDED_ATTEMPT_KEY = "inference_revision_attempt_started"
+_RETAINED_EVENT_INFERENCE_JOBS = {"derive_events_from_articles", "validate_event_web_source", "event_report_llm"}
+_EVENT_INFERENCE_CONTEXT = {"private_evidence": True, "no_retry": True, "require_complete": True}
+_EVENT_SOURCE_INFERENCE_HOLD = "official_openai_validation_pending"
+
+
+def _guarded_event_inference_enabled() -> bool:
+    return os.environ.get("SV_EVENT_OPENAI_MIGRATION_ENABLED") == "1"
+
+
+def _article_event_derivation_enabled(conn) -> bool:
+    if os.environ.get("SV_EVENT_OPENAI_MIGRATION_ENABLED") != "1":
+        return False
+    profile, _ = get_active_profile_for_stage(conn, "derive_events_from_articles")
+    return bool(profile)
+
+
+def _maybe_enqueue_article_event_derivation(conn, article_id: int) -> None:
+    if (_article_event_derivation_enabled(conn)
+            and not list_event_ids_for_article(conn, article_id)):
+        enqueue_job(conn, "derive_events_from_articles", {"article_id": article_id}, dedupe=True)
+
+
+def _require_event_inference_budget() -> None:
+    from .openai_budget import configured_cap
+
+    if configured_cap() != 90:
+        raise ValueError("event_inference_requires_canonical_openai_budget")
+
+
+def _worker_job_has_guarded_attempt(conn, job):
+    if job.job_type not in {"generate_article_illustration", "summarize_breach_report_llm"} and job.job_type not in _RETAINED_EVENT_INFERENCE_JOBS and (
+        job.job_type not in _REVISION_WORKER_STAGES
+        or os.environ.get("SV_INFERENCE_REVISIONS_ENABLED") != "1"
+    ):
+        return False
+    row = conn.execute(
+        "SELECT result_json FROM jobs WHERE id = %s", (job.id,),
+    ).fetchone()
+    return bool(row and row[0] and json.loads(row[0]).get(_GUARDED_ATTEMPT_KEY))
+
+
+def _start_guarded_worker_attempt(conn, job, attempt_id):
+    # Persist the attempt before budget admission or HTTP so a reclaimed lease
+    # cannot silently replay an ambiguous call.
+    cursor = conn.execute(
+        """
+        UPDATE jobs SET result_json = %s
+        WHERE id = %s AND status = 'running' AND result_json IS NULL
+          AND locked_by = %s AND locked_at = %s
+        """,
+        (json.dumps({_GUARDED_ATTEMPT_KEY: attempt_id}), job.id, job.locked_by, job.locked_at),
+    )
+    if cursor.rowcount != 1:
+        raise ValueError("inference_revision_attempt_already_started_or_claim_lost")
+    conn.commit()
+
+
+def _run_revision_aware_inference(conn, job, stage, text, logger, profile, pin, *, admission_stage=None):
+    if pin is None:
+        return run_pipeline_stage(conn, stage, text, logger, profile_id=profile["id"],
+                                  context={"stage": stage, "job_type": job.job_type, "job_id": job.id})
+
+    from .llm.router import run_inference_revision
+    from .services.extraction_qualification import EXTRACTION_ROUTES, normalize_items
+
+    revision, digest = pin
+    attempt = revision["snapshot"]["route"]["attempts"][0]
+    profile.update(
+        primary_provider_id=attempt["provider"]["id"],
+        primary_model_id=attempt["model"].get("id"),
+        model_name=attempt["model"]["model_name"],
+        name=revision["snapshot"]["prompt"].get("name") or stage,
+    )
+    _start_guarded_worker_attempt(conn, job, revision["revision_id"])
+    result = run_inference_revision(conn, revision, text, admission_stage=admission_stage, job_id=job.id)
+    if not result["schema_valid"] or not result["raw"].strip():
+        raise ValueError("inference_revision_invalid_output")
+    if stage in EXTRACTION_ROUTES:
+        normalize_items(stage, result["parsed"])
+    result["input_sha256"] = digest
+    return result
+
+
+def _legacy_article_profile(conn, job, stage, logger):
+    payload_profile_id = (job.payload or {}).get("profile_id")
+    if isinstance(payload_profile_id, str) and payload_profile_id:
+        profile = get_profile(conn, payload_profile_id)
+        if profile:
+            return profile, "active"
+        log_event(
+            logger,
+            logging.WARNING,
+            "llm_profile_missing",
+            job_id=job.id,
+            job_type=job.job_type,
+            profile_id=payload_profile_id,
+        )
+    return get_active_profile_for_stage(conn, stage)
+
+
+def _pin_article_worker_revision(conn, job, stage, article):
+    if os.environ.get("SV_INFERENCE_REVISIONS_ENABLED") != "1":
+        return None, None
+    source_name = get_source_name(conn, article["source_id"]) or ""
+    input_text = render_article_input(article, source_name, article_content(article))
+    return _pin_worker_revision(conn, job, stage, input_text), input_text
+
+
 def _article_result_payload(result, kind):
     if os.environ.get("SV_ARTICLE_STRICT_VALIDATION", "0") == "1":
         parsed = validated_article_output(result, kind)
@@ -5895,12 +6105,45 @@ def _hosted_for_article(article: dict[str, object] | None) -> bool:
 
 
 def _handle_summarize_article_llm(
-    conn, config, job: Job, logger: logging.Logger
+    conn, config, job: Job, logger: logging.Logger, *, validation_input_article: dict | None = None
 ) -> dict[str, object]:
+    isolated_validation = validation_input_article is not None
+    payload = job.payload or {}
+    article_id = payload.get("article_id")
+    if not article_id:
+        raise ValueError("summarize_article_llm requires article_id")
+    refresh_revision = payload.get("summary_revision_id")
+    article = get_article_by_id(conn, int(article_id))
+    if isolated_validation and (not article or not article.get("suppressed")):
+        raise ValueError("isolated_summary_requires_suppressed_article")
+    if not article:
+        attempts = int(payload.get("attempt", 0))
+        backoff = [10, 30, 60]
+        if attempts < len(backoff):
+            delay = backoff[attempts]
+            next_payload = dict(payload)
+            next_payload["attempt"] = attempts + 1
+            next_payload["not_before"] = utc_now_iso_offset(seconds=delay)
+            requeue_job(conn, job.id, next_payload, next_payload["not_before"])
+            log_event(
+                logger,
+                logging.INFO,
+                "summarize_article_not_found_requeued",
+                article_id=article_id,
+                attempt=attempts + 1,
+                next_in=delay,
+            )
+            return {"requeued": True, "reason": "article_not_found", "attempt": attempts + 1}
+        raise ValueError("article_not_found")
+    stage = "summarize_article"
+    input_article = validation_input_article if isolated_validation else article
+    pin, input_text = _pin_article_worker_revision(conn, job, stage, input_article)
+    if refresh_revision is not None and (pin is None or pin[0]["revision_id"] != refresh_revision):
+        raise ValueError("summary_refresh_revision_mismatch")
+    if isolated_validation and pin is None:
+        raise ValueError("isolated_summary_requires_pinned_revision")
     hosted_failed = False
-    hosted_article_id = (job.payload or {}).get("article_id")
-    hosted_article = get_article_by_id(conn, int(hosted_article_id)) if hosted_article_id else None
-    if _hosted_for_article(hosted_article):
+    if pin is None and _hosted_for_article(article):
         from .article_hosted_jobs import HostedKindUnresolved, analyze
         try:
             hosted = analyze(conn, int((job.payload or {})["article_id"]))
@@ -5923,56 +6166,13 @@ def _handle_summarize_article_llm(
                 update_event_summary_from_articles(conn, event_id_text)
                 enqueue_job(conn, "event_report_llm", {"event_id": event_id_text}, dedupe=True)
             _maybe_enqueue_event_article_review(conn, article_id, logger)
-            if (hosted.get("event_seed", {}).get("is_event") is True
-                    and not list_event_ids_for_article(conn, article_id)
-                    and not has_pending_article_job(
-                        conn, "derive_events_from_articles", article_id
-                    )):
-                enqueue_job(conn, "derive_events_from_articles", {"article_id": article_id})
+            if hosted.get("event_seed", {}).get("is_event") is True:
+                _maybe_enqueue_article_event_derivation(conn, article_id)
             _maybe_enqueue_article_product_enrich(conn, article_id, article["source_id"], logger)
             _enqueue_write_from_article(conn, config, article_id, article["source_id"])
             return hosted
-    payload = job.payload or {}
-    article_id = payload.get("article_id")
-    if not article_id:
-        raise ValueError("summarize_article_llm requires article_id")
-    article = get_article_by_id(conn, int(article_id))
-    if not article:
-        attempts = int(payload.get("attempt", 0))
-        backoff = [10, 30, 60]
-        if attempts < len(backoff):
-            delay = backoff[attempts]
-            next_payload = dict(payload)
-            next_payload["attempt"] = attempts + 1
-            next_payload["not_before"] = utc_now_iso_offset(seconds=delay)
-            requeue_job(conn, job.id, next_payload, next_payload["not_before"])
-            log_event(
-                logger,
-                logging.INFO,
-                "summarize_article_not_found_requeued",
-                article_id=article_id,
-                attempt=attempts + 1,
-                next_in=delay,
-            )
-            return {"requeued": True, "reason": "article_not_found", "attempt": attempts + 1}
-        raise ValueError("article_not_found")
-    profile = None
-    reason = "missing_profile"
-    payload_profile_id = payload.get("profile_id")
-    if isinstance(payload_profile_id, str) and payload_profile_id:
-        profile = get_profile(conn, payload_profile_id)
-        if not profile:
-            log_event(
-                logger,
-                logging.WARNING,
-                "llm_profile_missing",
-                job_id=job.id,
-                job_type=job.job_type,
-                profile_id=payload_profile_id,
-            )
-    if not profile:
-        profile, reason = get_active_profile_for_stage(conn, "summarize_article")
-    if not profile:
+    profile, reason = ({}, "pinned") if pin is not None else _legacy_article_profile(conn, job, stage, logger)
+    if pin is None and not profile:
         _article_enrichment_error(conn, int(article_id), kind="summary", error=f"llm_stage_{reason}")
         _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
         log_event(
@@ -5985,11 +6185,12 @@ def _handle_summarize_article_llm(
             source_id=article["source_id"],
         )
         raise ValueError(f"llm_stage_{reason}")
-    source_name = get_source_name(conn, article["source_id"]) or ""
-    content = article.get("content_text") or article.get("summary") or article.get("title") or ""
+    content = article_content(input_article)
     if not content.strip():
-        _article_enrichment_error(conn, int(article_id), kind="summary", error="missing_content")
-        _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
+        if refresh_revision is None:
+            _article_enrichment_error(conn, int(article_id), kind="summary", error="missing_content")
+        if not isolated_validation:
+            _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
         raise ValueError("missing_content")
     input_chars = len(content or "")
     lease_holder = f"{job.id}:{article_id}"
@@ -6010,29 +6211,29 @@ def _handle_summarize_article_llm(
             break
         time.sleep(delay)
     if not lease_name:
+        if isolated_validation:
+            raise ValueError("isolated_summary_lease_unavailable")
         next_payload = dict(payload)
         next_payload["not_before"] = utc_now_iso_offset(seconds=30)
         requeue_job(conn, job.id, next_payload, next_payload["not_before"])
         return {"requeued": True, "reason": "llm_lease_unavailable"}
     start = time.time()
     try:
-        input_text = ( 
-            f"Title: {article.get('title')}\n"
-            f"Source: {source_name}\n"
-            f"Published: {article.get('published_at') or 'unknown'}\n"
-            f"URL: {article.get('original_url') or article.get('normalized_url')}\n\n"
-            f"Content:\n{content}\n"
-        )
-        result = run_pipeline_stage(
-            conn,
-            "summarize_article",
-            input_text,
-            logger,
-            profile_id=profile["id"],
-            context={"stage": "summarize_article", "job_type": job.job_type},
+        if input_text is None:
+            source_name = get_source_name(conn, article["source_id"]) or ""
+            input_text = render_article_input(article, source_name, content)
+        result = _run_revision_aware_inference(
+            conn, job, stage, input_text, logger, profile, pin,
+            admission_stage=f"issue25-private-summary:{job.id}" if isolated_validation else None,
         )
         latency_ms = int((time.time() - start) * 1000)
-        summary_payload, summary_text = _article_result_payload(result, "summary")
+        if refresh_revision is not None:
+            parsed = validated_article_output(result, "summary")
+            if "bullets" not in parsed or len(parsed["bullets"]) > 10:
+                raise ValueError("summary_refresh_bullets_invalid")
+            summary_payload, summary_text = json.dumps(parsed), parsed["summary"]
+        else:
+            summary_payload, summary_text = _article_result_payload(result, "summary")
         update_article_summary(
             conn,
             int(article_id),
@@ -6041,7 +6242,15 @@ def _handle_summarize_article_llm(
             summary_generated_at=utc_now_iso(),
             summary_error=None,
         )
-        mark_build_dirty(conn, reason="summarize_article_llm")
+        if not isolated_validation:
+            mark_build_dirty(conn, reason="summarize_article_llm")
+            from .services.article_metadata_production import enqueue_automatic
+
+            try:
+                enqueue_automatic(conn, int(article_id))
+            except ValueError as exc:
+                log_event(logger, logging.WARNING, "article_metadata_enqueue_held",
+                          article_id=article_id, reason=type(exc).__name__)
         insert_llm_run(
             conn,
             job_id=job.id,
@@ -6054,6 +6263,9 @@ def _handle_summarize_article_llm(
             ok=True,
             error=None,
         )
+        if isolated_validation or refresh_revision is not None:
+            return {"ok": True, "summary": summary_text,
+                    "revision_id": result["revision_id"], "input_sha256": result["input_sha256"]}
         cve_ids = list_article_cve_ids(conn, int(article_id))
         if cve_ids:
             infer_article_products_from_cves(conn, int(article_id), cve_ids)
@@ -6064,11 +6276,12 @@ def _handle_summarize_article_llm(
         _maybe_enqueue_event_article_review(conn, int(article_id), logger)
         _maybe_enqueue_article_product_enrich(conn, int(article_id), article["source_id"], logger)
         _maybe_enqueue_context_pack(conn, int(article_id), article["source_id"], logger)
-        if hosted_failed:
+        if hosted_failed and article.get("context_error") != CONTEXT_AUTO_RETRY_HOLD:
             enqueue_job(conn, "summarize_article_context_llm",
                         {"article_id": int(article_id), "force_local": True}, dedupe=True)
         _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
-        return {"ok": True, "summary": summary_text, "profile_id": profile.get("id")}
+        return {"ok": True, "summary": summary_text, "profile_id": profile.get("id"),
+                **{key: result[key] for key in ("revision_id", "input_sha256") if key in result}}
     except Exception as exc:  # noqa: BLE001
         insert_llm_run(
             conn,
@@ -6082,8 +6295,10 @@ def _handle_summarize_article_llm(
             ok=False,
             error=str(exc),
         )
-        _article_enrichment_error(conn, int(article_id), kind="summary", error=str(exc))
-        _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
+        if refresh_revision is None:
+            _article_enrichment_error(conn, int(article_id), kind="summary", error=str(exc))
+        if not isolated_validation and refresh_revision is None:
+            _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
         raise
     finally:
         if lease_name:
@@ -6100,25 +6315,12 @@ def _handle_summarize_article_context_llm(
     article = get_article_by_id(conn, int(article_id))
     if not article:
         raise ValueError("article_not_found")
-    if _hosted_for_article(article) and not payload.get("force_local"):
+    stage = "article_context_pack"
+    pin, input_text = _pin_article_worker_revision(conn, job, stage, article)
+    if pin is None and _hosted_for_article(article) and not payload.get("force_local"):
         return {"status": "covered_by_hosted_article_analysis"}
-    profile = None
-    reason = "missing_profile"
-    payload_profile_id = payload.get("profile_id")
-    if isinstance(payload_profile_id, str) and payload_profile_id:
-        profile = get_profile(conn, payload_profile_id)
-        if not profile:
-            log_event(
-                logger,
-                logging.WARNING,
-                "llm_profile_missing",
-                job_id=job.id,
-                job_type=job.job_type,
-                profile_id=payload_profile_id,
-            )
-    if not profile:
-        profile, reason = get_active_profile_for_stage(conn, "article_context_pack")
-    if not profile:
+    profile, reason = ({}, "pinned") if pin is not None else _legacy_article_profile(conn, job, stage, logger)
+    if pin is None and not profile:
         _article_enrichment_error(conn, int(article_id), kind="context", error=f"llm_stage_{reason}")
         _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
         log_event(
@@ -6131,8 +6333,7 @@ def _handle_summarize_article_context_llm(
             source_id=article["source_id"],
         )
         raise ValueError(f"llm_stage_{reason}")
-    source_name = get_source_name(conn, article["source_id"]) or ""
-    content = article.get("content_text") or article.get("summary") or article.get("title") or ""
+    content = article_content(article)
     if not content.strip():
         _article_enrichment_error(conn, int(article_id), kind="context", error="missing_content")
         _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
@@ -6162,21 +6363,10 @@ def _handle_summarize_article_context_llm(
         return {"requeued": True, "reason": "llm_lease_unavailable"}
     start = time.time()
     try:
-        input_text = (
-            f"Title: {article.get('title')}\n"
-            f"Source: {source_name}\n"
-            f"Published: {article.get('published_at') or 'unknown'}\n"
-            f"URL: {article.get('original_url') or article.get('normalized_url')}\n\n"
-            f"Content:\n{content}\n"
-        )
-        result = run_pipeline_stage(
-            conn,
-            "article_context_pack",
-            input_text,
-            logger,
-            profile_id=profile["id"],
-            context={"stage": "article_context_pack", "job_type": job.job_type},
-        )
+        if input_text is None:
+            source_name = get_source_name(conn, article["source_id"]) or ""
+            input_text = render_article_input(article, source_name, content)
+        result = _run_revision_aware_inference(conn, job, stage, input_text, logger, profile, pin)
         latency_ms = int((time.time() - start) * 1000)
         context_payload, output_text = _article_result_payload(result, "context")
         update_article_context_pack(
@@ -6206,12 +6396,10 @@ def _handle_summarize_article_context_llm(
         _maybe_enqueue_event_article_review(conn, int(article_id), logger)
         # Event derivation now runs after context pack completion so classification can use
         # article context rather than markdown write timing.
-        if not list_event_ids_for_article(conn, int(article_id)) and not has_pending_article_job(
-            conn, "derive_events_from_articles", int(article_id)
-        ):
-            enqueue_job(conn, "derive_events_from_articles", {"article_id": int(article_id)})
+        _maybe_enqueue_article_event_derivation(conn, int(article_id))
         _enqueue_write_from_article(conn, config, int(article_id), article["source_id"])
-        return {"ok": True, "article_id": article_id, "profile_id": profile.get("id")}
+        return {"ok": True, "article_id": article_id, "profile_id": profile.get("id"),
+                **{key: result[key] for key in ("revision_id", "input_sha256") if key in result}}
     except Exception as exc:  # noqa: BLE001
         insert_llm_run(
             conn,
@@ -6897,6 +7085,7 @@ def _match_existing_event_for_article(
     entity: str = "",
     incident_date: str = "",
     window_days: int = 14,
+    guarded: bool = False,
 ) -> tuple[dict[str, object] | None, str]:
     candidates = [
         event for event in _existing_event_candidates_for_article(
@@ -6929,6 +7118,7 @@ def _match_existing_event_for_article(
                 continue
             decision, validation_route = _validate_event_source_with_llm(
                 conn, logger, event=event, source=source, content=content,
+                **({"guarded": True} if guarded else {}),
             )
             validator = str(decision.get("validator") or validation_route or "llm")
             decision = {**decision, "validator": validator}
@@ -7005,7 +7195,7 @@ def _event_classification_input(article: dict[str, object]) -> str:
 
 
 def _handle_derive_events_from_articles(
-    conn, config, payload: dict[str, object], logger: logging.Logger
+    conn, config, payload: dict[str, object], logger: logging.Logger, *, job=None,
 ) -> dict[str, object]:
     article_id = payload.get("article_id")
     if article_id is None:
@@ -7016,7 +7206,7 @@ def _handle_derive_events_from_articles(
             return {"status": "skipped", "reason": "no_candidates"}
         item_id = int(article_ids[0])
         result = _handle_derive_events_from_articles(
-            conn, config, {"article_id": item_id}, logger
+            conn, config, {"article_id": item_id}, logger, job=job,
         )
         return {"status": "single", "article_id": item_id, "result": result}
     article_id = int(article_id)
@@ -7040,19 +7230,39 @@ def _handle_derive_events_from_articles(
     policy = _event_admission_policy(conn)
     cve_ids = list_article_cve_ids(conn, article_id)
     is_primary_source = _is_primary_source(article)
-    profile, reason = get_active_profile_for_stage(conn, "derive_events_from_articles")
-    if profile:
+    guarded = _guarded_event_inference_enabled()
+    profile, _ = get_active_profile_for_stage(conn, "derive_events_from_articles")
+    if profile or guarded:
         if not content:
             return _done({"status": "skipped", "reason": "no_full_content"})
+        if guarded:
+            if job is None:
+                raise ValueError("guarded_event_claim_required")
+            # Commit the catch-up marker with the claim guard so a failed or lost
+            # paid attempt cannot be picked up again by periodic article catch-up.
+            mark_article_events_checked(conn, article_id, commit=False)
+            _start_guarded_worker_attempt(conn, job, "derive_events_from_articles")
+            if not profile:
+                raise ValueError("official_openai_event_profile_required")
+            _require_event_inference_budget()
         result = run_pipeline_stage(
             conn,
             "derive_events_from_articles",
             _event_classification_input(article),
             logger,
             profile_id=profile["id"],
-            context={"stage": "derive_events_from_articles", "job_type": "derive_events_from_articles"},
+            context={
+                "stage": "derive_events_from_articles",
+                "job_type": "derive_events_from_articles",
+                **(_EVENT_INFERENCE_CONTEXT if guarded else {}),
+            },
         )
         parsed, error_reason = _parse_event_classification(result if isinstance(result, dict) else {})
+        if guarded:
+            data = result.get("parsed") if isinstance(result, dict) else None
+            if (error_reason or not result.get("schema_valid")
+                    or not isinstance(data, dict) or type(data.get("is_event")) is not bool):
+                raise ValueError("guarded_event_classification_invalid")
         parsed_date = _valid_incident_date((parsed or {}).get("incident_date"))
         existing_event, match_reason = _match_existing_event_for_article(
             conn,
@@ -7063,6 +7273,7 @@ def _handle_derive_events_from_articles(
             entity=_normalize_entity(str((parsed or {}).get("victim") or "")),
             incident_date=parsed_date or str(article.get("published_at") or article.get("ingested_at") or "")[:10],
             window_days=int(policy.get("merge_window_days") or 14),
+            guarded=guarded,
         )
         if existing_event:
             if str(existing_event.get("publish_state") or "") == "published":
@@ -7410,7 +7621,7 @@ def _handle_enrich_event_from_web(
 
 
 def _handle_validate_event_web_source(
-    conn, config, payload: dict[str, object], logger: logging.Logger
+    conn, config, payload: dict[str, object], logger: logging.Logger, *, job=None,
 ) -> dict[str, object]:
     source_id = str(payload.get("source_id") or "").strip()
     if not source_id:
@@ -7420,6 +7631,8 @@ def _handle_validate_event_web_source(
         raise ValueError("event_web_source_not_found")
     if str(source.get("status") or "") in {"promoted", "discarded"}:
         return {"status": "skipped", "reason": "terminal_status", "source_id": source_id}
+    if (source.get("metadata") or {}).get(_EVENT_SOURCE_INFERENCE_HOLD):
+        return {"status": "held", "reason": "validation_reconciliation_required", "source_id": source_id}
     event_id = str(source.get("event_id") or payload.get("event_id") or "")
     event = get_event(conn, event_id)
     if not event:
@@ -7492,9 +7705,11 @@ def _handle_validate_event_web_source(
             "error": str(exc),
         }
 
-    update_event_web_source_status(conn, source_id, "validating")
+    guarded = _guarded_event_inference_enabled()
+    if not guarded:
+        update_event_web_source_status(conn, source_id, "validating")
     source_version = str((source_version_row or {}).get("source_version") or "")
-    validator_version = _event_source_validator_version(conn, event)
+    validator_version = _event_source_validator_version(conn, event, guarded=guarded)
     cached_decision = get_event_relevance_receipt(
         conn,
         event_id,
@@ -7506,6 +7721,8 @@ def _handle_validate_event_web_source(
         validation = dict(cached_decision.get("validation") or {})
         fallback_reason = str(cached_decision.get("fallback_reason") or "")
     else:
+        if guarded and job is None:
+            raise ValueError("guarded_event_claim_required")
         try:
             validation, fallback_reason = _validate_event_source_with_llm(
                 conn,
@@ -7513,8 +7730,11 @@ def _handle_validate_event_web_source(
                 event=event,
                 source=source,
                 content=content_text,
+                **({"guarded": True, "job": job} if guarded else {}),
             )
         except Exception as exc:
+            if guarded:
+                raise
             validation = _validate_event_source_fallback(event, source, content_text)
             fallback_reason = f"fallback_llm_error:{exc}"
         if str(validation.get("validator") or "") == "llm":
@@ -7535,6 +7755,7 @@ def _handle_validate_event_web_source(
     confidence = float(validation.get("confidence") or 0.0)
     passes = related and confidence >= min_confidence and (not require_llm or validator == "llm")
     metadata_patch = {
+        **({_EVENT_SOURCE_INFERENCE_HOLD: False} if guarded else {}),
         "validation": {
             "related": related,
             "confidence": confidence,
@@ -7997,11 +8218,12 @@ def _parse_event_report_output(result: dict[str, object], incident_date: str = "
 
 
 def _private_review_completion(conn, job, logger):
-    """Opt-in, pinned local profile; normal extractive reviews need no inference."""
-    scoped = "scope" in (getattr(job, "payload", None) or {})
-    paired = (getattr(job, "payload", None) or {}).get("paired", False)
-    deconstruct = (getattr(job, "payload", None) or {}).get("deconstruct", False)
-    support = (getattr(job, "payload", None) or {}).get("audit_source") is not None
+    """Opt-in, pinned OpenAI profile for private model assessment."""
+    payload = getattr(job, "payload", None) or {}
+    scoped = "scope" in payload
+    paired = payload.get("paired", False)
+    deconstruct = payload.get("deconstruct", False)
+    support = payload.get("audit_source") is not None
     if support:
         from .event_review_jobs import support_enabled
         if not scoped or paired or deconstruct or not support_enabled():
@@ -8029,23 +8251,19 @@ def _private_review_completion(conn, job, logger):
         if scoped:
             raise ValueError("private_scope_model_required")
         return None
-    from .event_assessment import SYSTEM_PROMPT, SCOPED_SYSTEM_PROMPT, MAX_INPUT_BYTES, PAIR_MAX_INPUT_BYTES, response_format
+    from .event_assessment import (MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, PAIR_MAX_INPUT_BYTES,
+                                   SCOPED_SYSTEM_PROMPT, SYSTEM_PROMPT, response_format)
+    from .event_deconstruction import MAX_OUTPUT_BYTES as MAX_SOURCE_OUTPUT_BYTES
     from .services.ai_service import get_prompt
-    profile_key = ("SV_EVENT_CLAIM_SUPPORT_PROFILE_ID" if support else
-                   "SV_EVENT_DECONSTRUCTION_PROFILE_ID" if deconstruct else
-                   "SV_EVENT_REVIEW_PAIR_PROFILE_ID" if paired else
-                   "SV_EVENT_REVIEW_SCOPE_PROFILE_ID" if scoped else "SV_EVENT_REVIEW_PROFILE_ID")
-    profile_id = os.environ.get(profile_key, "")
+    from .event_review_jobs import model_completion, model_profile_key
+    from .private_review_transport import require_configuration
+    profile_id = os.environ.get(model_profile_key(payload), "").strip()
     profile = get_profile(conn, profile_id) if profile_id else None
-    reference = _coerce_profile(get_active_profile_for_stage(conn, "cve_enrich_products"))
-    if not profile or not reference or profile.get("fallback") or profile.get("schema_id"):
+    if not profile or profile.get("fallback") or profile.get("schema_id"):
         raise ValueError("private_review_profile_required")
-    if any(not profile.get(k) or profile.get(k) != reference.get(k)
-           for k in ("primary_provider_id", "primary_model_id")):
-        raise ValueError("private_review_requires_existing_local_model")
     model = get_model(conn, profile["primary_model_id"]) or {}
-    if not str(model.get("model_name", "")).startswith("ollama/"):
-        raise ValueError("private_review_requires_local_model")
+    provider = get_provider(conn, profile["primary_provider_id"]) or {}
+    require_configuration(profile, model, provider)
     prompt = get_prompt(conn, profile.get("prompt_id")) or {}
     expected_prompt = SCOPED_SYSTEM_PROMPT if scoped else SYSTEM_PROMPT
     if support:
@@ -8064,55 +8282,41 @@ def _private_review_completion(conn, job, logger):
             or params.get("max_input_chars") != (PAIR_MAX_INPUT_BYTES if paired or deconstruct or support else MAX_INPUT_BYTES)
             or (paired and tokens != 1024)):
         raise ValueError("private_review_profile_budget")
-    provider = get_provider(conn, profile["primary_provider_id"]) or {}
-    if not provider:
-        raise ValueError("private_review_provider_required")
-    if (paired or deconstruct or support) and provider.get("type") not in {
-        "openai_compatible", "ollama_native"
-    }:
-        raise ValueError("private_pair_requires_schema_transport")
+    from .event_review import _json
     from .investigation import _version
+
     def completion(text):
         if support:
             if type(text) is not dict or text.get("system") != expected_prompt:
                 raise ValueError("private_support_request_mismatch")
             text = text["input"]
         started = time.monotonic()
-        output = None
-        def record(error=None):
-            raw = output.get("raw") if isinstance(output, dict) else None
+        raw = ""
+        error = None
+        try:
+            raw = model_completion(
+                conn, job_id=job.id, model=model, provider=provider, system=expected_prompt,
+                text=text, max_tokens=tokens, max_input_bytes=params["max_input_chars"],
+                paired=paired, deconstruct=deconstruct, support=support,
+            )
+            output_limit = MAX_SOURCE_OUTPUT_BYTES if deconstruct or support else MAX_OUTPUT_BYTES
+            output = _json(raw.encode(), output_limit)
+            current = _private_review_completion(conn, job, logger)
+            if current is None or current.cache_identity != completion.cache_identity:
+                raise ValueError("private_review_configuration_changed")
+            return output
+        except Exception as exc:
+            error = type(exc).__name__
+            raise
+        finally:
             insert_llm_run(
                 conn, job_id=job.id, provider_id=profile["primary_provider_id"],
                 model_id=profile["primary_model_id"],
                 prompt_name=prompt.get("name") or "event_review_private",
-                input_chars=len(text), output_chars=len(raw) if isinstance(raw, str) else 0,
+                input_chars=len(text) if isinstance(text, str) else 0, output_chars=len(raw),
                 latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                ok=error is None, error=type(error).__name__ if error is not None else None,
+                ok=error is None, error=error,
             )
-        try:
-            context = {"stage": "event_review_private", "job_type": "event_review_private", "job_id": job.id}
-            if paired:
-                ids = json.loads(text).get("required_ids")
-                response_format(ids)
-                context["event_assessment_ids"] = ids
-            if deconstruct:
-                context["event_deconstruction_source"] = json.loads(text)["source"]["text"]
-            if support:
-                audit_input = json.loads(text)
-                context["event_claim_support_phase"] = audit_input["phase"]
-            output = run_profile(conn, profile_id, text, logger, context=context)
-            current = _private_review_completion(conn, job, logger)
-            if current is None or current.cache_identity != completion.cache_identity:
-                raise ValueError("private_review_configuration_changed")
-            if (not isinstance(output, dict) or output.get("schema_valid") is not True
-                    or not isinstance(output.get("parsed"), dict)):
-                raise ValueError("private_review_router_result")
-        except Exception as exc:
-            record(exc)
-            raise
-        # Generation success is not assessment validity or publication approval.
-        record()
-        return output.get("parsed")
     # Hash configuration, not credentials; no raw endpoint or source text in metadata.
     completion.cache_identity = _version({
         "profile": {k: profile.get(k) for k in ("id", "primary_provider_id", "primary_model_id", "prompt_id", "schema_id", "params", "fallback")},
@@ -8123,7 +8327,7 @@ def _private_review_completion(conn, job, logger):
         "provider_updated": str(provider.get("updated_at") or ""),
         "prompt": {k: prompt.get(k) for k in ("id", "version", "system_template", "user_template")},
         "prompt_updated": str(prompt.get("updated_at") or ""),
-        "workflow": "event-assessment-cache-v1",
+        "workflow": "event-assessment-openai-chat-v1",
     })
     if paired:
         completion.cache_identity = _version({"generation": completion.cache_identity,
@@ -8139,7 +8343,7 @@ def _private_review_completion(conn, job, logger):
 
 
 def _handle_event_report_llm(
-    conn, config, payload: dict[str, object], logger: logging.Logger
+    conn, config, payload: dict[str, object], logger: logging.Logger, *, job=None,
 ) -> dict[str, object]:
     event_id = str(payload.get("event_id") or "").strip()
     if not event_id:
@@ -8193,22 +8397,37 @@ def _handle_event_report_llm(
         for row in web_rows[:30]
         if str(row.get("status") or "") == "promoted"
     ]
-    profile, reason = _event_report_profile(conn)
+    guarded = _guarded_event_inference_enabled()
+    if guarded:
+        profile, reason = get_active_profile_for_stage(conn, "event_report_llm")
+        if not profile:
+            raise ValueError("official_openai_event_profile_required")
+        if job is None:
+            raise ValueError("guarded_event_claim_required")
+        _require_event_inference_budget()
+    else:
+        profile, reason = _event_report_profile(conn)
     if not profile:
         return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
     input_text = _build_event_report_input(event, article_rows, web_rows)
-    result = run_profile(
-        conn,
-        str(profile["id"]),
-        input_text,
-        logger,
-        context={"stage": "event_report_llm", "job_type": "event_report_llm"},
-    )
+    context = {"stage": "event_report_llm", "job_type": "event_report_llm"}
+    if guarded:
+        _start_guarded_worker_attempt(conn, job, "event_report_llm")
+        result = run_pipeline_stage(
+            conn, "event_report_llm", input_text, logger, profile_id=str(profile["id"]),
+            context={**context, **_EVENT_INFERENCE_CONTEXT},
+        )
+        if not isinstance(result, dict) or not result.get("schema_valid"):
+            raise ValueError("guarded_event_report_invalid")
+    else:
+        result = run_profile(conn, str(profile["id"]), input_text, logger, context=context)
     report = _parse_event_report_output(
         result if isinstance(result, dict) else {},
         incident_date=str(event.get("incident_date") or ""),
     )
     if not report:
+        if guarded:
+            raise ValueError("guarded_event_report_invalid")
         return {"status": "skipped", "reason": "empty_report"}
     report["source_articles"] = len(article_rows)
     report["source_web_promoted"] = len(web_rows)
@@ -8541,7 +8760,8 @@ def _handle_cve_sync(
         updated = sync_cve_id(conn, api_key, cve_id)
         epss_result = sync_epss(conn, [cve_id])
         updated = bool(updated or (epss_result.get("updated") or 0))
-        enqueue_job(conn, "cve_enrich_kev", {"cve_id": cve_id}, dedupe=True)
+        if settings.get("kev_enabled", True):
+            enqueue_job(conn, "cve_enrich_kev", {"cve_id": cve_id}, dedupe=True)
         if updated:
             mark_build_dirty(conn, reason="cve_sync_updated")
         return {
@@ -8588,8 +8808,13 @@ def _handle_cve_sync(
     events_settings = get_events_settings(conn)
     if events_settings.get("enabled", True):
         _publish_events(conn, config, logger)
-    if (result.get("processed") or 0) > 0 or (result.get("changes") or 0) > 0 or (epss_result.get("updated") or 0) > 0:
+    changed = any(
+        (count or 0) > 0
+        for count in (result.get("processed"), result.get("changes"), epss_result.get("updated"))
+    )
+    if changed:
         mark_build_dirty(conn, reason="cve_sync_updated")
+    if changed and settings.get("kev_enabled", True):
         kev_limit = int(result.get("processed") or 0)
         kev_limit = min(kev_limit, 2000) if kev_limit else 500
         enqueue_job(
@@ -8602,12 +8827,16 @@ def _handle_cve_sync(
 
 
 def _handle_cve_enrich_kev(conn, config, job, logger: logging.Logger) -> dict[str, object]:
+    if not get_cve_settings(conn).get("kev_enabled", True):
+        return {"status": "skipped", "reason": "kev_disabled"}
     payload = job.payload or {}
     cve_id = str(payload.get("cve_id") or "").strip()
     since = str(payload.get("since") or "").strip() or None
     limit = int(payload.get("limit") or 500)
     max_age_minutes = int(payload.get("max_age_minutes") or 360)
     kev_sync = ensure_kev_cache(conn, logger, max_age_minutes=max_age_minutes)
+    if kev_sync["status"] == "error":
+        raise RuntimeError("kev_catalog_refresh_failed")
     if cve_id:
         cve_ids = [cve_id]
     else:
@@ -8651,9 +8880,6 @@ def _handle_cve_enrich_llm(
     if not force and existing_products and existing_versions:
         mark_cve_products_checked(conn, cve_id)
         return {"status": "skipped", "reason": "already_enriched"}
-    profile, reason = get_active_profile_for_stage(conn, "cve_enrich_products")
-    if not profile:
-        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
     description = cve.get("description_text") or ""
     references = cve.get("reference_domains") or []
     prompt_lines = [
@@ -8677,14 +8903,12 @@ def _handle_cve_enrich_llm(
     input_text = "\n".join(prompt_lines).strip()
     if not input_text:
         return {"status": "skipped", "reason": "no_input"}
-    result = run_pipeline_stage(
-        conn,
-        "cve_enrich_products",
-        input_text,
-        logger,
-        profile_id=profile["id"],
-        context={"stage": "cve_enrich_products", "job_type": job.job_type},
-    )
+    stage = "cve_enrich_products"
+    pin = _pin_worker_revision(conn, job, stage, input_text)
+    profile, reason = ({}, "pinned") if pin is not None else get_active_profile_for_stage(conn, stage)
+    if pin is None and not profile:
+        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
+    result = _run_revision_aware_inference(conn, job, stage, input_text, logger, profile, pin)
     result_dict = result if isinstance(result, dict) else {}
     cleaned, error_reason = _parse_product_items(result_dict, allow_versions=True)
     if error_reason:
@@ -8694,6 +8918,8 @@ def _handle_cve_enrich_llm(
             profile=profile,
             outcome=str(error_reason),
         )
+        if error_reason == "invalid_json":
+            raise ValueError("llm_enrichment_invalid_json")
         raw = result_dict.get("raw")
         preview = (raw or "").strip()
         if len(preview) > 800:
@@ -9123,20 +9349,20 @@ def _validate_event_source_fallback(
     }
 
 
-def _event_source_validation_profile(conn) -> dict[str, object] | None:
+def _event_source_validation_profile(conn, *, guarded: bool = False) -> dict[str, object] | None:
     profile_id = str(os.getenv("SV_EVENT_ENRICH_VALIDATION_PROFILE_ID", "")).strip()
     if profile_id:
         profile = get_profile(conn, profile_id)
-        if profile:
+        if profile or guarded:
             return profile
     profile, _reason = get_active_profile_for_stage(conn, "event_web_validate")
     return profile
 
 
-def _event_source_validator_version(conn, event: dict[str, object]) -> str:
-    profile = _event_source_validation_profile(conn)
+def _event_source_validator_version(conn, event: dict[str, object], *, guarded: bool = False) -> str:
+    profile = _event_source_validation_profile(conn, guarded=guarded)
     material = {
-        "contract": "event_web_validate_v1",
+        "contract": "event_web_validate_official_openai_v1" if guarded else "event_web_validate_v1",
         "event": {
             "title": event.get("title"),
             "entity": event.get("entity"),
@@ -9165,9 +9391,15 @@ def _validate_event_source_with_llm(
     event: dict[str, object],
     source: dict[str, object],
     content: str,
+    guarded: bool = False,
+    job=None,
 ) -> tuple[dict[str, object], str]:
-    profile = _event_source_validation_profile(conn)
+    profile = _event_source_validation_profile(conn, guarded=guarded)
+    if guarded:
+        _require_event_inference_budget()
     if not profile:
+        if guarded:
+            raise ValueError("official_openai_event_profile_required")
         return _validate_event_source_fallback(event, source, content), "fallback_no_profile"
 
     prompt_input = (
@@ -9191,18 +9423,41 @@ def _validate_event_source_with_llm(
         "Candidate article content:\n"
         f"{content[:12000]}"
     )
+    if job is not None:
+        # Claim the source and job in the same transaction. Re-discovery can
+        # enqueue a different job for the same source.
+        cursor = conn.execute(
+            """
+            UPDATE event_web_sources
+            SET status = 'validating', metadata = metadata || %s::jsonb
+            WHERE id = %s AND status NOT IN ('promoted', 'discarded')
+              AND (metadata ->> %s) IS DISTINCT FROM 'true'
+            """,
+            (json.dumps({_EVENT_SOURCE_INFERENCE_HOLD: True}), source["id"], _EVENT_SOURCE_INFERENCE_HOLD),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("event_source_validation_reconciliation_required")
+        _start_guarded_worker_attempt(conn, job, "event_web_validate")
     result = run_profile(
         conn,
         str(profile["id"]),
         prompt_input,
         logger,
         context={
+            **(_EVENT_INFERENCE_CONTEXT if guarded else {}),
             "stage": "event_web_validate",
             "job_type": "validate_event_web_source",
             "profile_name": profile.get("name") or "",
         },
     )
     parsed, reason = _parse_event_web_validation(result if isinstance(result, dict) else {})
+    if guarded:
+        data = result.get("parsed")
+        if (not result.get("schema_valid") or not isinstance(data, dict)
+                or type(data.get("related")) is not bool
+                or type(data.get("confidence")) not in (int, float)
+                or not 0 <= data["confidence"] <= 1):
+            raise ValueError("guarded_event_validation_invalid")
     if parsed:
         parsed["validator"] = "llm"
         return parsed, ""
@@ -9256,9 +9511,6 @@ def _handle_article_enrich_threat_actors(
     if get_article_threat_actors(conn, int(article_id)):
         mark_article_threat_actors_checked(conn, int(article_id))
         return {"status": "skipped", "reason": "already_linked"}
-    profile, reason = get_active_profile_for_stage(conn, "article_enrich_threat_actors")
-    if not profile:
-        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
     content_text = article.get("content_text") or ""
     if not content_text:
         return {"status": "skipped", "reason": "no_full_content"}
@@ -9278,17 +9530,17 @@ def _handle_article_enrich_threat_actors(
     ).strip()
     if not input_text:
         return {"status": "skipped", "reason": "no_input"}
-    result = run_pipeline_stage(
-        conn,
-        "article_enrich_threat_actors",
-        input_text,
-        logger,
-        profile_id=profile["id"],
-        context={"stage": "article_enrich_threat_actors", "job_type": job.job_type},
-    )
+    stage = "article_enrich_threat_actors"
+    pin = _pin_worker_revision(conn, job, stage, input_text)
+    profile, reason = ({}, "pinned") if pin is not None else get_active_profile_for_stage(conn, stage)
+    if pin is None and not profile:
+        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
+    result = _run_revision_aware_inference(conn, job, stage, input_text, logger, profile, pin)
     result_dict = result if isinstance(result, dict) else {}
     items, error_reason = _parse_threat_actor_items(result_dict)
     if error_reason:
+        if error_reason == "invalid_json":
+            raise ValueError("llm_enrichment_invalid_json")
         raw = result_dict.get("raw")
         preview = (raw or "").strip()
         if len(preview) > 800:
@@ -9376,9 +9628,6 @@ def _handle_cve_enrich_threat_actors(
     if get_cve_threat_actors(conn, cve_id):
         mark_cve_threat_actors_checked(conn, cve_id)
         return {"status": "skipped", "reason": "already_linked"}
-    profile, reason = get_active_profile_for_stage(conn, "cve_enrich_threat_actors")
-    if not profile:
-        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
     description = cve.get("description_text") or ""
     references = cve.get("reference_domains") or []
     if not description and not references:
@@ -9393,17 +9642,17 @@ def _handle_cve_enrich_threat_actors(
         prompt_lines.append("Reference domains:")
         prompt_lines.extend([f"- {ref}" for ref in references])
     input_text = "\n".join(prompt_lines).strip()
-    result = run_pipeline_stage(
-        conn,
-        "cve_enrich_threat_actors",
-        input_text,
-        logger,
-        profile_id=profile["id"],
-        context={"stage": "cve_enrich_threat_actors", "job_type": job.job_type},
-    )
+    stage = "cve_enrich_threat_actors"
+    pin = _pin_worker_revision(conn, job, stage, input_text)
+    profile, reason = ({}, "pinned") if pin is not None else get_active_profile_for_stage(conn, stage)
+    if pin is None and not profile:
+        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
+    result = _run_revision_aware_inference(conn, job, stage, input_text, logger, profile, pin)
     result_dict = result if isinstance(result, dict) else {}
     items, error_reason = _parse_threat_actor_items(result_dict)
     if error_reason:
+        if error_reason == "invalid_json":
+            raise ValueError("llm_enrichment_invalid_json")
         raw = result_dict.get("raw")
         preview = (raw or "").strip()
         if len(preview) > 800:
@@ -9490,9 +9739,6 @@ def _handle_article_enrich_products(conn, config, job, logger: logging.Logger) -
     if not force and count_products_for_article(conn, int(article_id)) > 0:
         mark_article_products_checked(conn, int(article_id))
         return {"status": "skipped", "reason": "already_linked"}
-    profile, reason = get_active_profile_for_stage(conn, "article_enrich_products")
-    if not profile:
-        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
     source_name = get_source_name(conn, article["source_id"]) or ""
     article_cves = list_article_cve_ids(conn, int(article_id))
     article_summary = _summary_from_llm(article.get("summary_llm")) or str(article.get("summary") or "").strip()
@@ -9537,17 +9783,17 @@ def _handle_article_enrich_products(conn, config, job, logger: logging.Logger) -
     input_text = "\n".join(lines).strip()
     if not input_text:
         return {"status": "skipped", "reason": "no_input"}
-    result = run_pipeline_stage(
-        conn,
-        "article_enrich_products",
-        input_text,
-        logger,
-        profile_id=profile["id"],
-        context={"stage": "article_enrich_products", "job_type": job.job_type},
-    )
+    stage = "article_enrich_products"
+    pin = _pin_worker_revision(conn, job, stage, input_text)
+    profile, reason = ({}, "pinned") if pin is not None else get_active_profile_for_stage(conn, stage)
+    if pin is None and not profile:
+        return {"status": "skipped", "reason": f"no_profile_routed:{reason}"}
+    result = _run_revision_aware_inference(conn, job, stage, input_text, logger, profile, pin)
     result_dict = result if isinstance(result, dict) else {}
     items, error_reason = _parse_product_items(result_dict, allow_versions=False)
     if error_reason:
+        if error_reason == "invalid_json":
+            raise ValueError("llm_enrichment_invalid_json")
         raw = result_dict.get("raw")
         preview = (raw or "").strip()
         if len(preview) > 800:
@@ -9889,7 +10135,7 @@ def _maybe_enqueue_auto_catchup(
         if context_profile and "summarize_article_context_llm" in allowed_auto_types:
             remaining = _AUTO_CATCHUP_BATCH_LIMIT - queued_total
             if remaining > 0:
-                context_ids = list_article_ids_missing_context_pack(conn, limit=remaining)
+                context_ids = list_article_ids_missing_context_pack(conn, limit=remaining, skip_held=True)
                 for article_id in context_ids:
                     if queued_total >= _AUTO_CATCHUP_BATCH_LIMIT:
                         break
@@ -9907,9 +10153,9 @@ def _maybe_enqueue_auto_catchup(
                     queued_total += 1
                     _bump("summarize_article_context_llm")
 
-        derive_profile, _derive_reason = get_active_profile_for_stage(conn, "derive_events_from_articles")
         remaining = _AUTO_CATCHUP_BATCH_LIMIT - queued_total
-        if remaining > 0 and derive_profile and "derive_events_from_articles" in allowed_auto_types:
+        if (remaining > 0 and "derive_events_from_articles" in allowed_auto_types
+                and _article_event_derivation_enabled(conn)):
             derive_ids = list_article_ids_without_event(conn, limit=remaining)
             for article_id in derive_ids:
                 if queued_total >= _AUTO_CATCHUP_BATCH_LIMIT:
@@ -9953,7 +10199,11 @@ def _maybe_enqueue_auto_catchup(
                 _bump("article_enrich_threat_actors")
 
         remaining = _AUTO_CATCHUP_BATCH_LIMIT - queued_total
-        if remaining > 0 and "cve_enrich_kev" in allowed_auto_types:
+        if (
+            remaining > 0
+            and "cve_enrich_kev" in allowed_auto_types
+            and get_cve_settings(conn).get("kev_enabled", True)
+        ):
             kev_ids = list_cve_ids_needing_kev_check(conn, limit=remaining)
             for cve_id in kev_ids:
                 if queued_total >= _AUTO_CATCHUP_BATCH_LIMIT:
@@ -10280,9 +10530,23 @@ def main() -> int:
 
 
 def run_claimed_job(conn, config, job, logger: logging.Logger) -> dict[str, object]:
+    if (
+        (job.job_type in _REVISION_WORKER_STAGES or job.job_type in _RETAINED_EVENT_INFERENCE_JOBS
+         or job.job_type == "summarize_breach_report_llm")
+        and (job.result or {}).get(_GUARDED_ATTEMPT_KEY)
+    ):
+        raise ValueError("inference_revision_attempt_already_started")
     _log_job_claimed(conn, job, logger)
     if is_job_canceled(conn, job.id):
         return {"canceled": True}
+    if job.job_type == "generate_article_illustration":
+        from .article_illustration import handle
+
+        _start_guarded_worker_attempt(conn, job, job.id)
+        return handle(conn, job)
+    if job.job_type == "breach_check":
+        from .breach_jobs import run_check
+        return run_check(conn, job)
     if job.job_type == "ingest_source":
         return _handle_ingest_source(conn, config, job.payload, logger, job.id)
     if job.job_type == "ingest_due_sources":
@@ -10315,6 +10579,10 @@ def run_claimed_job(conn, config, job, logger: logging.Logger) -> dict[str, obje
         return _handle_fetch_article_content(conn, config, job, job.payload, logger)
     if job.job_type == "summarize_article_llm":
         return _handle_summarize_article_llm(conn, config, job, logger)
+    if job.job_type == "summarize_breach_report_llm":
+        from .breach_summary import run
+
+        return run(conn, job, _start_guarded_worker_attempt)
     if job.job_type == "summarize_article_context_llm":
         return _handle_summarize_article_context_llm(conn, config, job, logger)
     if job.job_type == "build_daily_brief":
@@ -10327,20 +10595,22 @@ def run_claimed_job(conn, config, job, logger: logging.Logger) -> dict[str, obje
             mark_build_dirty(conn, reason="write_article_markdown")
         return result
     if job.job_type == "derive_events_from_articles":
-        return _handle_derive_events_from_articles(conn, config, job.payload or {}, logger)
+        if not _guarded_event_inference_enabled():
+            return {"status": "skipped", "reason": "legacy_article_event_derivation_retired"}
+        return _handle_derive_events_from_articles(conn, config, job.payload or {}, logger, job=job)
     if job.job_type == "legacy_event_revalidate":
         from .legacy_event_revalidation import run
         return run(conn, job, logger)
     if job.job_type == "enrich_event_from_web":
         return _handle_enrich_event_from_web(conn, config, job.payload or {}, logger)
     if job.job_type == "validate_event_web_source":
-        return _handle_validate_event_web_source(conn, config, job.payload or {}, logger)
+        return _handle_validate_event_web_source(conn, config, job.payload or {}, logger, job=job)
     if job.job_type == "promote_event_web_source_to_article":
         return _handle_promote_event_web_source(conn, config, job.payload or {}, logger)
     if job.job_type == "enrich_event_summary_llm":
         return _handle_enrich_event_summary_llm(conn, config, job.payload or {}, logger)
     if job.job_type == "event_report_llm":
-        return _handle_event_report_llm(conn, config, job.payload or {}, logger)
+        return _handle_event_report_llm(conn, config, job.payload or {}, logger, job=job)
     if job.job_type == "event_review_private":
         from .event_review_jobs import run
         completion = _private_review_completion(conn, job, logger)
@@ -10351,6 +10621,13 @@ def run_claimed_job(conn, config, job, logger: logging.Logger) -> dict[str, obje
     if job.job_type == "article_applicability_private":
         from .article_applicability_jobs import run
         return run(conn, job)
+    if job.job_type == "article_metadata_publish":
+        from .services.article_metadata_production import run
+
+        result = run(conn, job)
+        if result["status"] in {"published", "already_published"}:
+            mark_build_dirty(conn, reason="article_metadata_publish")
+        return result
     if job.job_type == "event_ledger_compose":
         from .event_composition_jobs import run
         return run(conn, job)
@@ -10425,7 +10702,9 @@ def _job_context_fields(conn, job) -> dict[str, object]:
     source_id = str(payload.get("source_id") or "")
     source_name = get_source_name(conn, source_id) or ""
     fields = {**base, "source_id": source_id, "source_name": source_name}
-    if job.job_type in _LLM_JOB_TYPES:
+    if job.job_type in _LLM_JOB_TYPES and not (
+        job.job_type in _REVISION_WORKER_STAGES and os.environ.get("SV_INFERENCE_REVISIONS_ENABLED") == "1"
+    ):
         fields.update(_job_llm_context_fields(conn, job))
     return fields
 
@@ -10561,7 +10840,7 @@ def _maybe_enqueue_context_pack(
         return False
     if _hosted_for_article(article):
         return False
-    if article.get("context_llm"):
+    if article.get("context_llm") or article.get("context_error") == CONTEXT_AUTO_RETRY_HOLD:
         return False
     priority = _article_priority(article)
     enqueue_job(

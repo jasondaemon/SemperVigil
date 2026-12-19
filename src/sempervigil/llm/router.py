@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
@@ -37,6 +39,48 @@ STAGE_NAMES = [
     "event_web_validate",
     "event_report_llm",
 ]
+
+OFFICIAL_OPENAI_BASE = "https://api.openai.com/v1"
+REVISION_MAX_INPUT_CHARS = 60_000
+_OPENAI_PAID_PATHS = {"/v1/chat/completions", "/v1/responses"}
+
+
+def require_official_connection(provider: dict[str, Any]) -> str:
+    """Validate an explicit official connection before retrieving its credential."""
+    if (provider.get("is_enabled") is False
+            or provider.get("type") != "openai_compatible"
+            or str(provider.get("base_url") or "").rstrip("/") != OFFICIAL_OPENAI_BASE):
+        raise ValueError("official_openai_connection_required")
+    return OFFICIAL_OPENAI_BASE
+
+
+def resolve_connection(
+    conn, provider_id: str, *, official_only: bool = False,
+) -> tuple[dict[str, Any], str, str | None]:
+    provider = get_provider(conn, provider_id)
+    if not provider:
+        raise ValueError("provider_not_found")
+    if provider.get("is_enabled") is False:
+        raise ValueError("provider_disabled")
+    provider_type = provider["type"]
+    default_url = _default_base_url(provider_type)
+    if not default_url:
+        raise ValueError("unsupported_provider_type")
+    base_url = (
+        require_official_connection(provider) if official_only
+        else provider.get("base_url") or default_url
+    ).rstrip("/")
+    endpoint = urllib.parse.urlsplit(base_url)
+    if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+            or endpoint.username is not None or endpoint.password is not None
+            or endpoint.query or endpoint.fragment
+            or (endpoint.hostname.rstrip(".") == "api.openai.com"
+                and base_url != OFFICIAL_OPENAI_BASE)):
+        raise ValueError("invalid_provider_endpoint")
+    secret = load_provider_secret(conn, provider_id)
+    if base_url == OFFICIAL_OPENAI_BASE and not secret:
+        raise ValueError("official_openai_secret_required")
+    return provider, base_url, secret
 
 
 def _commit_before_provider_io(conn) -> None:
@@ -72,11 +116,7 @@ def run_pipeline_stage(
 
 
 def test_provider(conn, provider_id: str, logger: logging.Logger) -> dict[str, Any]:
-    provider = get_provider(conn, provider_id)
-    if not provider:
-        raise ValueError("provider_not_found")
-    api_key = load_provider_secret(conn, provider_id)
-    base_url = provider.get("base_url") or _default_base_url(provider["type"])
+    provider, base_url, api_key = resolve_connection(conn, provider_id)
     if provider["type"] == "openai_compatible":
         path = _join_url(base_url, "/models")
         headers = _auth_headers(provider["type"], api_key)
@@ -109,6 +149,83 @@ def test_provider(conn, provider_id: str, logger: logging.Logger) -> dict[str, A
     raise ValueError("unsupported_provider_type")
 
 
+def _prepare_inference_revision(conn, revision: dict[str, Any], text: str):
+    """Resolve a pinned revision without loading its credential."""
+    from .. import openai_budget
+    from ..services.extraction_qualification import EXTRACTION_ROUTES, require_local_schema
+
+    snapshot = revision["snapshot"]
+    extraction = revision["route_key"] in EXTRACTION_ROUTES
+    attempts = snapshot["route"]["attempts"]
+    if len(attempts) != 1:
+        raise ValueError("revision_requires_single_openai_attempt")
+    provider = attempts[0]["provider"]
+    model = attempts[0]["model"]
+    if model["model_name"] != "gpt-6-luna":
+        raise ValueError("revision_requires_official_luna")
+    try:
+        base_url = require_official_connection(
+            {**provider, "base_url": provider.get("base_url") or OFFICIAL_OPENAI_BASE},
+        )
+    except ValueError as exc:
+        raise ValueError("revision_requires_official_luna") from exc
+    if openai_budget.configured_cap() is None:
+        raise ValueError("revision_requires_openai_budget")
+    current_provider = get_provider(conn, provider["id"])
+    if (not current_provider or not current_provider.get("is_enabled")
+            or current_provider.get("type") != "openai_compatible"
+            or (current_provider.get("base_url") or base_url).rstrip("/") != base_url.rstrip("/")):
+        raise ValueError("revision_provider_unavailable")
+    params = {**model.get("default_params", {}), **snapshot["profile"]["params"]}
+    input_limit = params.pop("max_input_chars", REVISION_MAX_INPUT_CHARS)
+    if type(input_limit) is not int or not 1 <= input_limit <= REVISION_MAX_INPUT_CHARS or len(text) > input_limit:
+        raise ValueError("revision_input_over_limit")
+    if "max_completion_tokens" in params:
+        if "max_tokens" in params:
+            raise ValueError("revision_conflicting_output_limits")
+        params["max_tokens"] = params.pop("max_completion_tokens")
+    messages = _render_messages(snapshot["prompt"], text)
+    schema = snapshot["schema"]
+    if extraction:
+        require_local_schema(schema)
+        if sum(len(message["content"].encode("utf-8")) for message in messages) > 64_000:
+            raise ValueError("extraction_rendered_input_over_limit")
+        provider = {**provider, "timeout_s": min(provider.get("timeout_s", 60), 120)}
+    return provider, base_url, model["model_name"], messages, params, schema
+
+
+def run_inference_revision(
+    conn, revision: dict[str, Any], text: str, *, admission_stage: str | None = None,
+    expected_payload_sha256: str | None = None, job_id: str | None = None,
+) -> dict[str, Any]:
+    """Execute a pinned, single-attempt Luna snapshot through the budgeted transport."""
+    provider, base_url, model_name, messages, params, schema = _prepare_inference_revision(
+        conn, revision, text,
+    )
+    context = {"stage": admission_stage or revision["route_key"], "private_evidence": True, "no_retry": True,
+               "json_response_format_enabled": schema is not None, "job_id": job_id}
+    if revision["route_key"] == "article_metadata":
+        context["strict_metadata_schema"] = schema
+    if expected_payload_sha256 is not None:
+        from .. import openai_budget
+
+        payload = _openai_chat_payload(base_url + "/chat/completions", model_name, messages, params, context)
+        if hashlib.sha256(openai_budget.serialized_payload(payload)).hexdigest() != expected_payload_sha256:
+            raise ValueError("revision_payload_pin_mismatch")
+    secret = load_provider_secret(conn, provider["id"])
+    if not secret:
+        raise ValueError("revision_provider_secret_unavailable")
+    _commit_before_provider_io(conn)
+    raw = _call_provider(
+        provider["type"], base_url, secret, model_name, messages, params, provider,
+        context=context,
+    )
+    parsed = _maybe_parse_json(raw)
+    validation = _validate_json(schema, parsed) if schema is not None else {"ok": True}
+    return {"revision_id": revision["revision_id"], "raw": raw, "parsed": parsed,
+            "schema_valid": validation["ok"]}
+
+
 def test_profile(
     conn, profile_id: str, text: str, logger: logging.Logger
 ) -> dict[str, Any]:
@@ -123,14 +240,13 @@ def test_model(
     text: str,
     logger: logging.Logger,
 ) -> dict[str, Any]:
-    provider = get_provider(conn, provider_id)
-    if not provider:
-        raise ValueError("provider_not_found")
     model = get_model(conn, model_id)
     if not model:
         raise ValueError("model_not_found")
-    api_key = load_provider_secret(conn, provider_id)
-    base_url = provider.get("base_url") or _default_base_url(provider["type"])
+    _require_model_connection(model, provider_id)
+    provider, base_url, api_key = resolve_connection(
+        conn, provider_id, official_only=model["model_name"] == "gpt-6-luna",
+    )
     messages = [
         {"role": "system", "content": "You are a concise assistant."},
         {"role": "user", "content": text},
@@ -155,6 +271,8 @@ def run_profile(
     profile = get_profile(conn, profile_id)
     if not profile:
         raise ValueError("profile_not_found")
+    if profile.get("is_enabled") is False:
+        raise ValueError("profile_disabled")
     safe_text = str(text or "")
     params = profile.get("params") or {}
     max_input_chars = params.get("max_input_chars") or os.environ.get("SV_LLM_MAX_INPUT_CHARS", "50000")
@@ -173,6 +291,8 @@ def run_profile(
         raise ValueError("prompt_not_found")
     schema = get_schema(conn, profile["schema_id"]) if profile.get("schema_id") else None
     attempts = _resolve_profile_chain(profile)
+    if (context or {}).get("private_evidence") is True:
+        attempts = attempts[:1]
     errors: list[str] = []
     for attempt in attempts:
         try:
@@ -208,18 +328,19 @@ def _call_with_profile(
     logger: logging.Logger,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    provider = get_provider(conn, provider_id)
-    if not provider:
-        raise ValueError("provider_not_found")
     model = get_model(conn, model_id)
     if not model:
         raise ValueError("model_not_found")
-    api_key = load_provider_secret(conn, provider_id)
-    base_url = provider.get("base_url") or _default_base_url(provider["type"])
+    _require_model_connection(model, provider_id)
+    ctx = dict(context or {})
+    private_evidence = ctx.get("private_evidence") is True
+    provider, base_url, api_key = resolve_connection(
+        conn, provider_id, official_only=private_evidence or model["model_name"] == "gpt-6-luna",
+    )
+    params = {**(model.get("default_params") or {}), **params}
     messages = _render_messages(prompt, text)
     start = time.time()
     prompt_name = prompt.get("name") if isinstance(prompt, dict) else ""
-    ctx = dict(context or {})
     ctx.setdefault("profile_name", "")
     ctx.setdefault("prompt_name", prompt_name)
     ctx.setdefault("provider_name", provider.get("name") or "")
@@ -248,6 +369,8 @@ def _call_with_profile(
             )
         except Exception:
             pass
+    if model.get("model_name") == "gpt-6-luna" and schema:
+        ctx["json_response_format_enabled"] = True
     log_event(
         logger,
         logging.INFO,
@@ -286,7 +409,7 @@ def _call_with_profile(
     parsed = _maybe_parse_json(raw)
     if schema:
         validation = _validate_json(schema["json_schema"], parsed)
-        if not validation["ok"]:
+        if not validation["ok"] and not private_evidence and model.get("model_name") != "gpt-6-luna":
             repair_messages = _render_messages(
                 prompt,
                 text + "\n\nReturn valid JSON only. Fix schema violations.",
@@ -313,6 +436,13 @@ def _call_with_profile(
     return {"raw": raw, "parsed": parsed, "schema_valid": True, "schema_error": None}
 
 
+def _require_model_connection(model: dict[str, Any], provider_id: str) -> None:
+    if model.get("is_enabled") is False:
+        raise ValueError("model_disabled")
+    if model.get("provider_id", provider_id) != provider_id:
+        raise ValueError("model_provider_mismatch")
+
+
 def _render_messages(prompt: dict[str, Any], text: str) -> list[dict[str, str]]:
     system = prompt["system_template"].replace("{{input}}", text)
     user = prompt["user_template"].replace("{{input}}", text)
@@ -328,6 +458,32 @@ def _resolve_profile_chain(profile: dict[str, Any]) -> list[dict[str, str]]:
         if isinstance(item, dict) and item.get("provider_id") and item.get("model_id"):
             chain.append({"provider_id": item["provider_id"], "model_id": item["model_id"]})
     return chain
+
+
+def _openai_chat_payload(path, model_name, messages, params, context=None):
+    payload = {
+        "model": model_name,
+        "messages": messages,
+        **_filter_params(params),
+    }
+    if model_name == "gpt-6-luna":
+        if path != OFFICIAL_OPENAI_BASE + "/chat/completions":
+            raise ValueError("luna_requires_official_openai_chat")
+        maximum = payload.pop("max_tokens", 1000)
+        if type(maximum) is not int or not 1 <= maximum <= 2048:
+            raise ValueError("luna_invalid_output_cap")
+        payload.pop("seed", None)
+        payload.update(max_completion_tokens=maximum, reasoning_effort="none",
+                       store=False, service_tier="default")
+    if (context or {}).get("private_evidence") is True:
+        payload["store"] = False
+    if (context or {}).get("strict_metadata_schema") is not None:
+        payload["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "article_metadata", "strict": True, "schema": context["strict_metadata_schema"],
+        }}
+    elif bool((context or {}).get("json_response_format_enabled")):
+        payload["response_format"] = {"type": "json_object"}
+    return payload
 
 
 def _call_provider(
@@ -390,7 +546,7 @@ def _call_provider(
     if provider_type == "openai_compatible":
         if (assessment_ids is not None or deconstruction_source is not None or support_phase is not None) and _use_openai_background(provider, base_url, context):
             raise ValueError("unsupported_private_assessment_format")
-        if _use_openai_background(provider, base_url, context):
+        if model_name != "gpt-6-luna" and _use_openai_background(provider, base_url, context):
             response = _call_openai_responses_background(
                 provider,
                 base_url,
@@ -402,18 +558,15 @@ def _call_provider(
             )
             return _read_openai(response)
         path = _join_url(base_url, "/chat/completions")
-        payload = {
-            "model": model_name,
-            "messages": messages,
-            **_filter_params(params),
-        }
+        payload = _openai_chat_payload(path, model_name, messages, params, context)
         if assessment_ids is not None or deconstruction_source is not None or support_phase is not None:
             payload["response_format"] = assessment_format
-        elif bool((context or {}).get("json_response_format_enabled")):
-            payload["response_format"] = {"type": "json_object"}
         headers = _auth_headers(provider_type, api_key)
         response = _http_request("POST", path, headers, payload, provider, context=context)
-        return _read_openai(response)
+        return _read_openai(
+            response,
+            require_complete=model_name == "gpt-6-luna" or (context or {}).get("require_complete") is True,
+        )
     if provider_type == "anthropic":
         path = _join_url(base_url, "/messages")
         payload = {
@@ -491,6 +644,40 @@ class PreHTTPDeadlineExpired(ValueError):
     """Local last-boundary proof that this invocation sent no HTTP."""
 
 
+@dataclass(frozen=True)
+class OpenAIAdmission:
+    """Internal receipt for a single bounded report subprocess invocation."""
+
+    call_id: str
+    request_digest: str
+
+
+def _request_digest(url: str, payload: dict[str, Any], stage: str) -> str:
+    data = json.dumps([url, payload, stage], sort_keys=True, allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def reserve_openai_request(url: str, payload: dict[str, Any], stage: str) -> OpenAIAdmission:
+    from .. import openai_budget
+
+    if url not in {OFFICIAL_OPENAI_BASE + "/chat/completions", OFFICIAL_OPENAI_BASE + "/responses"}:
+        raise ValueError("openai_budget_endpoint_required")
+    digest = _request_digest(url, payload, stage)
+    call_id = openai_budget.reserve(payload, stage)
+    if not call_id:
+        raise openai_budget.BudgetExceeded("openai_monthly_budget_required")
+    return OpenAIAdmission(call_id, digest)
+
+
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_official_request(request: urllib.request.Request, *, timeout: int):
+    return urllib.request.build_opener(_RejectRedirects()).open(request, timeout=timeout)
+
+
 def _http_request(
     method: str,
     url: str,
@@ -498,10 +685,15 @@ def _http_request(
     payload: dict[str, Any] | None,
     provider: dict[str, Any],
     context: dict[str, Any] | None = None,
+    *,
+    admission: OpenAIAdmission | None = None,
 ) -> dict[str, Any]:
     from .. import openai_budget
 
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    data = None
+    if payload is not None:
+        data = (openai_budget.serialized_payload(payload) if url.startswith(OFFICIAL_OPENAI_BASE + "/")
+                else json.dumps(payload).encode("utf-8"))
     request = urllib.request.Request(url, data=data, method=method)
     request.add_header("Content-Type", "application/json")
     for key, value in headers.items():
@@ -510,29 +702,44 @@ def _http_request(
     backoff = [] if ((context or {}).get("stage") == "article_review_private"
                      or (context or {}).get("no_retry") is True) else [1, 2]
     attempts = 0
-    provider_name = str(provider.get("name") or "").lower()
-    is_openai = str(provider.get("type") or "").lower() == "openai_compatible"
-    if is_openai:
-        base_url = str(provider.get("base_url") or "").lower()
-        if "api.openai.com" not in base_url and "openai" not in provider_name:
-            is_openai = False
+    endpoint = urllib.parse.urlsplit(url)
+    official_openai = (endpoint.hostname or "").rstrip(".") == "api.openai.com"
+    if official_openai and url != "https://api.openai.com" + endpoint.path:
+        raise ValueError("official_openai_endpoint_required")
+    paid = official_openai and method == "POST" and endpoint.path in _OPENAI_PAID_PATHS
+    if official_openai and method == "POST" and not paid:
+        raise ValueError("openai_budget_endpoint_required")
     logger = _ensure_openai_http_logger()
-    log_http = bool(os.environ.get("SV_LLM_LOG_HTTP"))
-    if is_openai:
-        log_http = True
+    log_http = bool(os.environ.get("SV_LLM_LOG_HTTP")) or official_openai
+    private_evidence = (context or {}).get("private_evidence") is True
+    if private_evidence:
+        if not paid or provider.get("type") != "openai_compatible":
+            raise ValueError("official_openai_connection_required")
+        if not isinstance(payload, dict) or payload.get("store") is not False or endpoint.path != "/v1/chat/completions":
+            raise ValueError("private_openai_requires_unstored_chat")
+        log_http = False
+        backoff = []
     provider_label = provider.get("name") or provider.get("id") or "provider"
     started_at = time.time()
     context = dict(context or {})
     request_metrics = _estimate_request_metrics(payload)
-    endpoint = urllib.parse.urlsplit(url)
-    official_openai = endpoint.hostname == "api.openai.com"
     budget_call = None
-    if official_openai and method == "POST" and endpoint.path in {
-        "/v1/chat/completions", "/v1/responses"
-    }:
+    stage = str(context.get("stage") or "unknown")
+    if admission is not None:
+        if (type(admission) is not OpenAIAdmission or not admission.call_id or not paid
+                or not isinstance(payload, dict)
+                or admission.request_digest != _request_digest(url, payload, stage)):
+            raise ValueError("openai_budget_admission_mismatch")
+        backoff = []
+    elif paid:
         if not isinstance(payload, dict):
             raise ValueError("openai_budget_payload_required")
-        budget_call = openai_budget.reserve(payload, str(context.get("stage") or "unknown"))
+        budget_call = reserve_openai_request(url, payload, stage).call_id
+        # A timeout or 5xx can be billed. A second POST needs a new reservation.
+        backoff = []
+    if isinstance(payload, dict) and payload.get("model") == "gpt-6-luna":
+        log_http = False
+        backoff = []
     if log_http:
         log_event(
             logger,
@@ -558,8 +765,11 @@ def _http_request(
                 import math
                 if (type(deadline) not in (int, float) or not math.isfinite(deadline)
                     or time.time() >= deadline):
+                    if budget_call:
+                        openai_budget.finish(budget_call, None, definitive_failure=True)
                     raise PreHTTPDeadlineExpired('authorization expired before HTTP')
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            opener = _open_official_request if official_openai else urllib.request.urlopen
+            with opener(request, timeout=timeout) as response:
                 raw = response.read().decode("utf-8")
                 status_code = response.getcode()
                 resp_headers = dict(response.headers.items())
@@ -608,6 +818,8 @@ def _http_request(
                     status=status_code,
                     elapsed_ms=int((time.time() - started_at) * 1000),
                 )
+            if private_evidence:
+                raise ValueError(f"http_error {exc.code}") from None
             raise ValueError(f"http_error {exc.code}: {raw[:500]}") from exc
         except urllib.error.URLError as exc:
             is_timeout = isinstance(exc.reason, (TimeoutError, socket.timeout))
@@ -649,6 +861,8 @@ def _http_request(
                     status="network_error",
                     elapsed_ms=int((time.time() - started_at) * 1000),
                 )
+            if private_evidence:
+                raise ValueError("network_error") from None
             raise ValueError(f"network_error: {exc}") from exc
         except socket.timeout as exc:
             if attempts < len(backoff):
@@ -689,6 +903,8 @@ def _http_request(
                     status="timeout",
                     elapsed_ms=int((time.time() - started_at) * 1000),
                 )
+            if private_evidence:
+                raise ValueError("timeout") from None
             raise ValueError(f"timeout: {exc}") from exc
     response_metrics = _extract_response_metrics(raw)
     if log_http:
@@ -744,7 +960,8 @@ def _http_request(
         parsed = json.loads(raw)
         if official_openai and isinstance(parsed, dict):
             if budget_call:
-                openai_budget.finish(budget_call, parsed)
+                openai_budget.finish(budget_call, parsed, job_id=context.get("job_id"),
+                                     duration_ms=round((time.time() - started_at) * 1000))
             elif method == "GET" and endpoint.path.startswith("/v1/responses/"):
                 openai_budget.finish(None, parsed, response_id=endpoint.path.rsplit("/", 1)[-1])
         return parsed
@@ -808,7 +1025,7 @@ def _extract_response_metrics(raw: str) -> dict[str, int]:
     }
 
 
-def _read_openai(response: dict[str, Any]) -> str:
+def _read_openai(response: dict[str, Any], *, require_complete: bool = False) -> str:
     if "output" in response:
         text = _extract_openai_output_text(response)
         if not text:
@@ -817,7 +1034,15 @@ def _read_openai(response: dict[str, Any]) -> str:
     choices = response.get("choices") or []
     if not choices:
         raise ValueError("openai_missing_choices")
-    return choices[0]["message"]["content"]
+    choice = choices[0]
+    message = choice["message"]
+    if require_complete and (
+        len(choices) != 1 or choice.get("finish_reason") != "stop"
+        or message.get("refusal") or not isinstance(message.get("content"), str)
+        or not message["content"].strip()
+    ):
+        raise ValueError("openai_incomplete_or_refused")
+    return message["content"]
 
 
 def _extract_openai_output_text(response: dict[str, Any]) -> str:
@@ -854,9 +1079,11 @@ def _use_openai_background(
 ) -> bool:
     if str(provider.get("type") or "").lower() != "openai_compatible":
         return False
-    if "api.openai.com" not in str(base_url or "").lower():
+    if base_url.rstrip("/") != OFFICIAL_OPENAI_BASE:
         return False
     ctx = context or {}
+    if ctx.get("private_evidence") is True:
+        return False
     if isinstance(ctx.get("openai_background_enabled"), bool):
         return bool(ctx.get("openai_background_enabled"))
     flag = os.environ.get("SV_OPENAI_BACKGROUND", "").strip().lower()
@@ -978,7 +1205,7 @@ def _auth_headers(provider_type: str, api_key: str | None) -> dict[str, str]:
 
 def _default_base_url(provider_type: str) -> str:
     if provider_type == "openai_compatible":
-        return "https://api.openai.com/v1"
+        return OFFICIAL_OPENAI_BASE
     if provider_type == "anthropic":
         return "https://api.anthropic.com/v1"
     if provider_type == "google":
