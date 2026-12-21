@@ -201,12 +201,18 @@ class BoundaryTests(unittest.TestCase):
         prior = [{"pronunciation_overrides": {"Orlen": "OR len"}}, {}]
         result = [{"voices": [{"name": "Jason", "id": "profile"}]}, {"id": "new-job", "status": "queued"}]
         with (
+            TemporaryDirectory() as folder,
             patch.object(job, "audio_api"),
             patch.object(job, "reviewed_episode", return_value=current),
             patch.object(Client, "authorized"),
             patch.object(job, "tool", side_effect=result) as tool,
         ):
-            job.render("episode", "revision", path.with_name("theme.json"),
+            theme = Path(folder) / "theme.json"
+            theme.write_text(json.dumps({
+                "intro": "a" * 32, "outro": "b" * 32, "daily_headlines": "c" * 32,
+                "public_music_approved": True, "public_voice_references": {"jason": "d" * 32},
+            }))
+            job.render("episode", "revision", theme,
                        repair=("old-job", [2], {2: {"staffed": "stafft"}}, prior))
         request = tool.call_args.args[2]
         self.assertEqual(request["regenerate_turns"], [2])
