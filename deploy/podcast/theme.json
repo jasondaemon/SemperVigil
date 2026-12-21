@@ -9,7 +9,9 @@
     "separate": "sep-rit",
     "Mitel": "my tell",
     "MiCollab": "my collab",
-    "MiVoice": "my voice"
+    "MiVoice": "my voice",
+    "staffed": "stafft",
+    "traveled": "TRAV-uhld"
   },
   "public_voice_references": {
     "jason": "00000000000000000000000000000000",

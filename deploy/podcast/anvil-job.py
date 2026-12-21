@@ -250,20 +250,18 @@ def render(episode, revision, theme_path, *, repair=None):
         "idempotency_key": f"cybernews-{episode}-{revision[:20]}-{render_key}",
     }
     if repair:
-        job, turns, overrides = repair
+        job, turns, overrides, previous_turns = repair
         production = current["production"]
         if production["anvil_job_id"] != job or production.get("audio_repair_attempts", 0) >= 2 + bool(overrides):
             raise ValueError("The failed job is no longer eligible for automatic repair.")
         attempt = production.get("audio_repair_attempts", 0) + 1
-        for index in turns:
-            section = sections[index - 1]
-            if index in overrides:
-                pronunciations = section.get("pronunciations", {}).copy()
-                for written, spoken in overrides[index].items():
-                    term = next((key for key in pronunciations if key.casefold() == written.casefold()), written)
-                    pronunciations[term] = spoken
-                section["pronunciations"] = pronunciations
-            section["seed"] = int(sha256(f"{revision}:{attempt}:{index}".encode()).hexdigest()[:8], 16)
+        for index, (section, previous) in enumerate(zip(sections, previous_turns, strict=True), 1):
+            prior_cues = previous.get("pronunciation_overrides") or {}
+            cues = merged_pronunciations(overrides.get(index, {}), prior_cues)
+            if cues:
+                section["pronunciations"] = merged_pronunciations(cues, section.get("pronunciations", {}))
+            if index in turns:
+                section["seed"] = int(sha256(f"{revision}:{attempt}:{index}".encode()).hexdigest()[:8], 16)
         request.update(reuse_job=job, regenerate_turns=turns,
                        idempotency_key=f"cybernews-{episode}-{revision[:20]}-repair-{attempt}-{job[:12]}")
     elif reuse_job := current["production"].get("audio_reuse_job_id"):
@@ -297,7 +295,7 @@ def checked_turn_transcripts(dialogue, job, media):
 
 
 def audio_recovery(expected, dialogue, validation, production, theme, turn_transcripts=None):
-    """Choose a bounded retry or return the evidence required for a writer correction."""
+    """Repair audio against the approved script or report the failed verification."""
     from transcript_check import equivalent, normalize, transcript_edits, turn_transcript_edits
 
     recognized = dialogue.get("recognized_text") or ""
@@ -349,29 +347,15 @@ def audio_recovery(expected, dialogue, validation, production, theme, turn_trans
                     continue
                 if re.search(rf"(?<![\w']){re.escape(normalized)}(?![\w'])", edit["changed"]):
                     overrides.setdefault(turn, {})[written] = spoken
-    wording_attempts = production.get("audio_wording_attempts", 0)
-    fallback_cut = turn_transcripts is not None and wording_attempts == 5
-    can_reword = wording_attempts < 5 or fallback_cut
-    if fallback_cut:
-        problems.append("Use the shorter fallback cut for the listed turns. Keep verified reporting and key listener actions, "
-                        "use short direct sentences, and keep difficult identifiers and fine-grained details in the linked notes "
-                        "when they are unnecessary in speech. Preserve the approved turn count and other turns.")
     if retry_turns and (attempts < 2 or attempts < 3 and overrides):
         return {"action": "repair", "theme": theme, "turns": retry_turns, "overrides": overrides}
 
-    if affected and can_reword:
-        # Put evidence for distinct turns first so repetitive differences cannot crowd out later turns.
-        examples = []
-        covered = set()
-        for edit in edits:
-            if set(edit["turns"]) - covered:
-                examples.append(edit)
-                covered.update(edit["turns"])
-        return {"action": "wording", "wording_turns": affected, "wording_edits": examples[:12],
-                "quality_notes": " ".join(problems)}
-    detail = " ".join(problems) or "Transcript still differs from the approved script after automatic recovery."
+    detail = " ".join(problems) or "Transcript still differs after bounded Anvil repairs."
     if affected:
         detail += " Unverified speaking turns: " + ", ".join(map(str, affected)) + "."
+    if edits:
+        edit = edits[0]
+        detail += f" First mismatch: expected {edit['expected']!r}, recognized {edit['recognized']!r}."
     raise ValueError(f"Audio verification blocked publication. {detail}")
 
 
@@ -409,11 +393,8 @@ def deliver(job, folder, episode, revision, review):
     recovery = audio_recovery(expected, dialogue, validation, production,
                               Path(__file__).with_name("theme.json"), transcripts)
     if recovery:
-        if recovery["action"] == "repair":
-            return render(episode, revision, recovery["theme"],
-                          repair=(job, recovery["turns"], recovery["overrides"]))
-        print(json.dumps({key: value for key, value in recovery.items() if key != "action"}))
-        return 0
+        return render(episode, revision, recovery["theme"],
+                      repair=(job, recovery["turns"], recovery["overrides"], dialogue["turns"]))
     verified = ("Each speaking turn matched an unprompted recognizer on the pinned audio."
                 if transcripts else "Transcript matches after formatting normalization.")
     send("/production", "POST", json.dumps({"revision": revision, "anvil_job_id": job,

@@ -164,15 +164,10 @@ class BoundaryTests(unittest.TestCase):
         theme = path.with_name("theme.json")
         first = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 0}, theme)
         self.assertEqual((first["action"], first["turns"]), ("repair", [2, 3]))
-        exhausted = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 3}, theme)
-        self.assertEqual((exhausted["action"], exhausted["wording_turns"]), ("wording", [2, 3]))
-        self.assertIn("turns 3", exhausted["quality_notes"])
-        self.assertEqual([edit["turns"] for edit in exhausted["wording_edits"]], [[2]])
-        with self.assertRaisesRegex(ValueError, "blocked publication"):
-            job.audio_recovery(expected, dialogue, validation,
-                               {"audio_repair_attempts": 3, "audio_wording_attempts": 5}, theme)
+        with self.assertRaisesRegex(ValueError, "blocked publication.*Unverified speaking turns: 2, 3"):
+            job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 3}, theme)
 
-    def test_widespread_transcript_differences_try_audio_repair_before_wording(self):
+    def test_widespread_transcript_differences_keep_the_approved_script(self):
         expected = ["Our cat looked outside.", "The small bell rang.", "A bright flag moved."]
         dialogue = {"recognized_text": "Our dog looked outside. The small horn rang. A bright kite moved.",
                     "turns": [{}, {}, {}]}
@@ -181,8 +176,45 @@ class BoundaryTests(unittest.TestCase):
         for attempts in (0, 1):
             result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": attempts}, theme)
             self.assertEqual((result["action"], result["turns"]), ("repair", [1, 2, 3]))
-        result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2}, theme)
-        self.assertEqual((result["action"], result["wording_turns"]), ("wording", [1, 2, 3]))
+        with self.assertRaisesRegex(ValueError, "blocked publication"):
+            job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2}, theme)
+
+    def test_pronunciation_cue_gets_a_targeted_repair(self):
+        expected = ["Orlen said its staffed stations were still closed.", "That is the update."]
+        dialogue = {"recognized_text": "Orlen said its staff stations were still closed. That is the update.",
+                    "turns": [{}, {}]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
+                                    path.with_name("theme.json"))
+        self.assertEqual(result["turns"], [1])
+        self.assertEqual(result["overrides"], {1: {"staffed": "stafft"}})
+
+    def test_repair_keeps_previous_cues_and_approved_text(self):
+        from anvil_client import Client
+
+        script = {"segments": [
+            {"voice": "jason", "text": "Orlen gave an update."},
+            {"voice": "jason", "text": "The staffed stations were still closed."},
+        ]}
+        current = {"edition_slot": 1, "edition_date": "2026-12-21", "title": "Daily Edition - Test",
+                   "script": script, "production": {"review_decision": "pass", "anvil_job_id": "old-job"}}
+        prior = [{"pronunciation_overrides": {"Orlen": "OR len"}}, {}]
+        result = [{"voices": [{"name": "Jason", "id": "profile"}]}, {"id": "new-job", "status": "queued"}]
+        with (
+            patch.object(job, "audio_api"),
+            patch.object(job, "reviewed_episode", return_value=current),
+            patch.object(Client, "authorized"),
+            patch.object(job, "tool", side_effect=result) as tool,
+        ):
+            job.render("episode", "revision", path.with_name("theme.json"),
+                       repair=("old-job", [2], {2: {"staffed": "stafft"}}, prior))
+        request = tool.call_args.args[2]
+        self.assertEqual(request["regenerate_turns"], [2])
+        self.assertEqual([section["text"] for section in request["sections"]],
+                         [segment["text"] for segment in script["segments"]])
+        self.assertEqual(request["sections"][0]["pronunciations"]["Orlen"], "OR len")
+        self.assertNotIn("seed", request["sections"][0])
+        self.assertEqual(request["sections"][1]["pronunciations"]["staffed"], "stafft")
 
     def test_audio_recovery_checks_formatting_and_missing_recognition(self):
         theme = path.with_name("theme.json")
@@ -274,12 +306,11 @@ class BoundaryTests(unittest.TestCase):
         self.assertIsNone(checked)
         with self.assertRaisesRegex(ValueError, "does not match"):
             job.checked_turn_transcripts(dialogue, "other-job", {"sha256": "digest"})
-        recovery = job.audio_recovery(
-            ["The amount was 102900 pounds.", "Install patch 4691."], dialogue,
-            {"raw_clipped_samples": 0, "long_silence_warning": False},
-            {"audio_wording_attempts": 5, "audio_repair_attempts": 2}, path.with_name("theme.json"), transcripts)
-        self.assertEqual(recovery["wording_turns"], [2])
-        self.assertIn("shorter fallback", recovery["quality_notes"])
+        with self.assertRaisesRegex(ValueError, "Unverified speaking turns: 2"):
+            job.audio_recovery(
+                ["The amount was 102900 pounds.", "Install patch 4691."], dialogue,
+                {"raw_clipped_samples": 0, "long_silence_warning": False},
+                {"audio_repair_attempts": 2}, path.with_name("theme.json"), transcripts)
 
     def test_transcript_normalizes_scales_without_losing_money_or_identifiers(self):
         from transcript_check import equivalent
@@ -288,6 +319,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(equivalent("two point four five million", "2,450,000"))
         self.assertFalse(equivalent("two point four five million", "2,540,000"))
         self.assertTrue(equivalent("One billion dollars", "$1 billion"))
+        self.assertTrue(equivalent("Jay Deen spoke Sunday.", "Jay Dean spoke Sunday."))
+        self.assertFalse(equivalent("Jay Deen spoke Sunday.", "Jay Dean spoke Saturday."))
         self.assertFalse(equivalent("One billion dollars", "one billion"))
         self.assertFalse(equivalent("Patch BNSF four six nine zero", "Patch BNSF 40690"))
         self.assertTrue(equivalent("Upgrade to nine point four point zero point zero three three.",

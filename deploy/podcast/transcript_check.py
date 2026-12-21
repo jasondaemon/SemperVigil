@@ -27,6 +27,7 @@ _ALIASES = (
     (r"\b(?:cyber news|cybernews)\b", "cybernews"),
     (r"\bhostel ?world\b", "hostelworld"),
     (r"\b(jason) damon\b", r"\1 daemon"),
+    (r"\bjay dean\b", "jay deen"),
     (r"\bpy[ -]?p[ -]?i\b", "pypi"),
     (r"\b(?:cyber[ -]+attack|cyberattack)\b", "cyberattack"),
     (r"\b(?:cyber[ -]+security|cybersecurity)\b", "cybersecurity"),
