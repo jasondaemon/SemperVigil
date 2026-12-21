@@ -187,7 +187,7 @@ class BoundaryTests(unittest.TestCase):
         result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
                                     path.with_name("theme.json"))
         self.assertEqual(result["turns"], [1])
-        self.assertEqual(result["overrides"], {1: {"staffed": "staf-t"}})
+        self.assertEqual(result["overrides"], {1: {"staffed": "staft"}})
 
     def test_repair_keeps_previous_cues_and_approved_text(self):
         from anvil_client import Client
@@ -213,14 +213,14 @@ class BoundaryTests(unittest.TestCase):
                 "public_music_approved": True, "public_voice_references": {"jason": "d" * 32},
             }))
             job.render("episode", "revision", theme,
-                       repair=("old-job", [2], {2: {"staffed": "stafft"}}, prior))
+                       repair=("old-job", [2], {2: {"staffed": "staft"}}, prior))
         request = tool.call_args.args[2]
         self.assertEqual(request["regenerate_turns"], [2])
         self.assertEqual([section["text"] for section in request["sections"]],
                          [segment["text"] for segment in script["segments"]])
         self.assertEqual(request["sections"][0]["pronunciations"]["Orlen"], "OR len")
         self.assertNotIn("seed", request["sections"][0])
-        self.assertEqual(request["sections"][1]["pronunciations"]["staffed"], "stafft")
+        self.assertEqual(request["sections"][1]["pronunciations"]["staffed"], "staft")
 
     def test_audio_recovery_checks_formatting_and_missing_recognition(self):
         theme = path.with_name("theme.json")
