@@ -1,11 +1,13 @@
 """Check audible story separation and segment-only cue selection."""
 import importlib.util
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 path = Path(__file__).resolve().parents[2] / 'deploy/podcast/anvil-job.py'
 spec = importlib.util.spec_from_file_location('podcast_job', path)
@@ -66,6 +68,47 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(scope["recent_holds"], ["Verify the fourth turn."])
         revised["segments"][1]["text"] = "New opening."
         self.assertIsNone(review.focused_review_input(episode))
+
+    def test_oversized_review_notes_use_the_existing_retry_budget(self):
+        def codex_result(command, **kwargs):
+            Path(command[command.index("-o") + 1]).write_text(json.dumps({
+                "decision": "hold", "notes": "x" * (review.REVIEW_NOTES_LIMIT + 1),
+            }))
+            return review.subprocess.CompletedProcess(command, 0)
+
+        episode = {"id": "episode", "current_revision": "rev", "script": {
+            "segments": [{"voice": "jason", "text": "Here is the outlook."}],
+        }}
+        with (
+            patch.object(review.subprocess, "run", side_effect=codex_result),
+            patch.object(review, "api", return_value={"review_decision": None, "review_attempts": 1}) as api,
+        ):
+            result = review.review(episode)
+
+        self.assertIn("retry scheduled", result)
+        api.assert_called_once_with("review", "episode/review-error", {
+            "revision": "rev", "error": "Ada's review notes must contain 1–4000 characters.",
+        })
+
+    def test_rejected_review_submission_records_field_without_echoing_notes(self):
+        response = HTTPError("", 422, "Unprocessable Entity", {}, BytesIO(json.dumps({
+            "detail": [{"loc": ["body", "notes"], "input": "draft review text"}],
+        }).encode()))
+        episode = {"id": "episode", "current_revision": "rev"}
+        verdict = {"decision": "hold", "notes": "draft review text"}
+        with (
+            patch.object(review, "review_verdict", return_value=verdict),
+            patch.object(review, "api", side_effect=[
+                response, {"review_decision": None, "review_attempts": 3},
+            ]) as api,
+        ):
+            result = review.review(episode)
+
+        self.assertIn("attempts exhausted", result)
+        self.assertNotIn(verdict["notes"], result)
+        self.assertEqual(api.call_args.args, ("review", "episode/review-error", {
+            "revision": "rev", "error": "Podcast API rejected Ada's verdict with HTTP 422 (fields: notes).",
+        }))
 
     def test_markers_only_affect_the_preceding_turn(self):
         segments = [{'text': 'Opening'}, {'text': 'Story one', 'performance': '[story_start] Clear'},

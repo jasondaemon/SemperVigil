@@ -16,6 +16,7 @@ REVIEW_SCHEMA = {
     "type": "object", "properties": {"decision": {"enum": ["pass","hold"]},
     "notes": {"type": "string"}}, "required": ["decision","notes"], "additionalProperties": False,
 }
+REVIEW_NOTES_LIMIT = 4000
 SOLO_REVIEW = """Daily Edition delivery rubric. Check that the outlook draws observations from
 dated evidence in that edition's news day and distinguishes examples from measured trends.
 The Daily Edition covers the prior Eastern calendar day Tuesday through Saturday.
@@ -181,28 +182,62 @@ def run_review(prompt, content, result_schema, *, timeout):
                    "-C", folder, "-s", "read-only", "-m", "gpt-6-luna",
                    "-c", 'model_reasoning_effort="medium"', "-c", 'web_search="live"',
                    "-c", "mcp_servers={}", "--output-schema", str(schema), "-o", str(result), "-"]
-        completed = subprocess.run(command, input=prompt + "\n\n" + json.dumps(content,ensure_ascii=False),
+        notes_budget = (
+            f"Keep notes under {REVIEW_NOTES_LIMIT} characters, including links. "
+            "Include each material blocker and its minimum correction in concise language."
+        )
+        completed = subprocess.run(command, input=f"{prompt}\n\n{notes_budget}\n\n{json.dumps(content, ensure_ascii=False)}",
                                   text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
         if completed.returncode:
             details = [line for line in completed.stderr.splitlines()
                        if line.startswith(("ERROR:", "Error:"))]
             raise ValueError(details[-1][:400] if details else f"Editorial reviewer exited {completed.returncode}")
-        return json.loads(result.read_text())
+        verdict = json.loads(result.read_text())
+        if (
+            not isinstance(verdict, dict)
+            or verdict.keys() != result_schema["properties"].keys()
+            or verdict.get("decision") not in result_schema["properties"]["decision"]["enum"]
+        ):
+            raise ValueError("Ada returned an invalid review decision or unexpected fields.")
+        notes = verdict["notes"]
+        if not isinstance(notes, str) or not 1 <= len(notes.strip()) <= REVIEW_NOTES_LIMIT:
+            raise ValueError(f"Ada's review notes must contain 1–{REVIEW_NOTES_LIMIT} characters.")
+        return {"decision": verdict["decision"], "notes": notes.strip()}
+
+
+def review_validation_error(response):
+    # FastAPI echoes the rejected payload in "input". Only retain field names.
+    try:
+        with closing(response):
+            detail = json.loads(response.read(64 * 1024))["detail"]
+        fields = sorted({field for item in detail for field in item["loc"]
+                         if field in ("decision", "notes", "revision")})
+    except (ValueError, KeyError, TypeError, OSError):
+        fields = []
+    suffix = f" (fields: {', '.join(fields)})" if fields else ""
+    return f"Podcast API rejected Ada's verdict with HTTP 422{suffix}."
 
 
 def review(episode):
+    review_path = f"{episode['id']}/review"
+    revision = episode["current_revision"]
     try:
         verdict = review_verdict(episode)
+        state = api("review", review_path, {**verdict, "revision": revision})
+    except HTTPError as exc:
+        if exc.code != 422:
+            raise
+        error = review_validation_error(exc)
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         error = "Independent review timed out" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)[:430]
-        state = api("review", f"{episode['id']}/review-error",
-                    {"revision": episode["current_revision"], "error": error})
-        if state["review_decision"]:
-            return
-        retry = "retry scheduled" if state["review_attempts"] < 3 else "attempts exhausted"
-        return f"Independent review could not complete for {episode['id']} ({retry}): {error}"
-    state = api("review", f"{episode['id']}/review", {**verdict, "revision": episode["current_revision"]})
-    print(f"Ada {state['review_decision']} for {episode['id']} {episode['current_revision'][:12]}")
+    else:
+        print(f"Ada {state['review_decision']} for {episode['id']} {revision[:12]}")
+        return
+    state = api("review", f"{review_path}-error", {"revision": revision, "error": error})
+    if state["review_decision"]:
+        return
+    retry = "retry scheduled" if state["review_attempts"] < 3 else "attempts exhausted"
+    return f"Independent review could not complete for {episode['id']} ({retry}): {error}"
 
 
 def retryable_anvil_error(error):
