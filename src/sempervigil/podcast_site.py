@@ -393,7 +393,7 @@ def tick(conn, root, art_root, contact):
             if (not original or original["edition_slot"] != 1
                     or original["edition_date"] != episode["edition_date"]):
                 continue
-            if illustration_id is None:
+            if not published or illustration_id is None:
                 illustration_id = published_art[original_id]
         art = art_root / str(illustration_id)
         if not published and not all((art / file).is_file() for file in ("ready.json", "hero.webp", "podcast-cover.png")):
