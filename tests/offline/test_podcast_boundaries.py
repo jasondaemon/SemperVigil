@@ -187,7 +187,7 @@ class BoundaryTests(unittest.TestCase):
         result = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
                                     path.with_name("theme.json"))
         self.assertEqual(result["turns"], [1])
-        self.assertEqual(result["overrides"], {1: {"staffed": "stafft"}})
+        self.assertEqual(result["overrides"], {1: {"staffed": "staf-t"}})
 
     def test_repair_keeps_previous_cues_and_approved_text(self):
         from anvil_client import Client
@@ -327,6 +327,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(equivalent("One billion dollars", "$1 billion"))
         self.assertTrue(equivalent("Jay Deen spoke Sunday.", "Jay Dean spoke Sunday."))
         self.assertFalse(equivalent("Jay Deen spoke Sunday.", "Jay Dean spoke Saturday."))
+        self.assertTrue(equivalent("Four lookalike apps.", "Four look alike apps."))
+        self.assertFalse(equivalent("Four lookalike apps.", "Five look alike apps."))
         self.assertFalse(equivalent("One billion dollars", "one billion"))
         self.assertFalse(equivalent("Patch BNSF four six nine zero", "Patch BNSF 40690"))
         self.assertTrue(equivalent("Upgrade to nine point four point zero point zero three three.",

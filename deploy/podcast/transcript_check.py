@@ -28,6 +28,7 @@ _ALIASES = (
     (r"\bhostel ?world\b", "hostelworld"),
     (r"\b(jason) damon\b", r"\1 daemon"),
     (r"\bjay dean\b", "jay deen"),
+    (r"\blook[ -]+alike(s?)\b", r"lookalike\1"),
     (r"\bpy[ -]?p[ -]?i\b", "pypi"),
     (r"\b(?:cyber[ -]+attack|cyberattack)\b", "cyberattack"),
     (r"\b(?:cyber[ -]+security|cybersecurity)\b", "cybersecurity"),
