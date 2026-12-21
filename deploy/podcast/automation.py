@@ -127,6 +127,11 @@ to verify material factual claims. If primary evidence is unavailable and
 a consequential claim cannot be verified, return hold with concise affected turns and corrections.
 Return pass only if material claims are verified and the show notes support them.
 Return all identified material blockers together so the correction run can address them in one revision.
+Before returning a verdict on a full script, work through every story in order. For each one,
+identify the development that makes it eligible for the edition and check its date, attribution, and
+material claims against the cited sources. Check precise status distinctions that affect listeners,
+such as what reopened, what remains offline, and which users still face restrictions. Finding one
+blocker is a reason to record it and continue checking the remaining stories in the same pass.
 For each blocker, cite the evidence and specify the minimum correction that would resolve it.
 Hold for a material factual error, materially unverifiable claim, ineligible standalone story,
 or an omission that changes the meaning or safety of what the script actually says. For an omission,
