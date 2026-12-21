@@ -294,14 +294,26 @@ def checked_turn_transcripts(dialogue, job, media):
     return list(transcripts.values())
 
 
-def audio_recovery(expected, dialogue, validation, production, theme, turn_transcripts=None):
+def listening_approved_turns(policy, job, media, dialogue):
+    """Accept a listening decision only for the exact mastered audio and take."""
+    approval = policy.get("listening_approvals", {}).get(job)
+    if not approval or approval["mp3_sha256"] != media["sha256"]:
+        return ()
+    approved = approval["turns"]
+    return tuple(index for index, turn in enumerate(dialogue["turns"], 1)
+                 if turn["artifact"] == approved.get(str(index)))
+
+
+def audio_recovery(expected, dialogue, validation, production, theme,
+                   turn_transcripts=None, *, listened_turns=()):
     """Repair audio against the approved script or report the failed verification."""
     from transcript_check import equivalent, normalize, transcript_edits, turn_transcript_edits
 
     recognized = dialogue.get("recognized_text") or ""
     has_transcript = turn_transcripts is not None or bool(recognized.strip())
     if turn_transcripts is not None:
-        edits = turn_transcript_edits(expected, turn_transcripts)
+        edits = [edit for edit in turn_transcript_edits(expected, turn_transcripts)
+                 if edit["turns"][0] not in listened_turns]
     else:
         edits = transcript_edits(expected, recognized) if (
             has_transcript and not equivalent(" ".join(expected), recognized)
@@ -390,13 +402,24 @@ def deliver(job, folder, episode, revision, review):
     if not validation or not {"raw_clipped_samples", "long_silence_warning"} <= validation.keys():
         raise ValueError("Anvil did not return the required raw clipping and silence measurements.")
     transcripts = checked_turn_transcripts(dialogue, job, media)
-    recovery = audio_recovery(expected, dialogue, validation, production,
-                              Path(__file__).with_name("theme.json"), transcripts)
+    theme = Path(__file__).with_name("theme.json")
+    listened_turns = (
+        listening_approved_turns(json.loads(theme.read_text()), job, media, dialogue)
+        if transcripts is not None else ()
+    )
+    recovery = audio_recovery(expected, dialogue, validation, production, theme, transcripts,
+                              listened_turns=listened_turns)
     if recovery:
         return render(episode, revision, recovery["theme"],
                       repair=(job, recovery["turns"], recovery["overrides"], dialogue["turns"]))
-    verified = ("Each speaking turn matched an unprompted recognizer on the pinned audio."
-                if transcripts else "Transcript matches after formatting normalization.")
+    if listened_turns:
+        turns = ", ".join(map(str, listened_turns))
+        verified = f"Editor approved speaking turns {turns} by listening to the pinned audio."
+        if len(listened_turns) < len(expected):
+            verified += " The remaining turns matched an unprompted recognizer."
+    else:
+        verified = ("Each speaking turn matched an unprompted recognizer on the pinned audio."
+                    if transcripts else "Transcript matches after formatting normalization.")
     send("/production", "POST", json.dumps({"revision": revision, "anvil_job_id": job,
          "audio_check": verified + " No clipping or long silence."}).encode())
     send("/audio/" + filename, "PUT", (folder / "preview.mp3").read_bytes(), "audio/mpeg")

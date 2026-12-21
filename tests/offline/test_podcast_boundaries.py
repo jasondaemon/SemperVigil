@@ -189,6 +189,31 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(result["turns"], [1])
         self.assertEqual(result["overrides"], {1: {"staffed": "staft"}})
 
+    def test_listening_approval_is_pinned_and_preserves_other_audio_checks(self):
+        expected = ["Orlen reopened.", "Install patch 4690."]
+        transcripts = [["Orland reopened.", "Install patch 4690."]]
+        dialogue = {"turns": [{"artifact": "heard-take", "raw_clipped_samples": 1},
+                              {"artifact": "other-take"}]}
+        policy = {"listening_approvals": {"job": {
+            "mp3_sha256": "heard-mp3", "turns": {"1": "heard-take"},
+        }}}
+        theme = path.with_name("theme.json")
+        audio = {"sha256": "heard-mp3"}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        approved = job.listening_approved_turns(policy, "job", audio, dialogue)
+        self.assertEqual(approved, (1,))
+        self.assertEqual(job.listening_approved_turns(policy, "job", {"sha256": "new-mp3"}, dialogue), ())
+        self.assertEqual(job.listening_approved_turns(policy, "other-job", audio, dialogue), ())
+        self.assertEqual(job.listening_approved_turns(
+            policy, "job", audio, {"turns": [{"artifact": "new-take"}]}), ())
+        self.assertIsNone(job.audio_recovery(expected, dialogue, validation, {}, theme, transcripts,
+                                            listened_turns=approved))
+        bad_patch = [[transcripts[0][0], "Install patch 4691."]]
+        self.assertEqual(job.audio_recovery(expected, dialogue, validation, {}, theme, bad_patch,
+                                            listened_turns=approved)["turns"], [2])
+        self.assertEqual(job.audio_recovery(expected, dialogue, {**validation, "raw_clipped_samples": 1},
+                                            {}, theme, transcripts, listened_turns=approved)["turns"], [1])
+
     def test_repair_keeps_previous_cues_and_approved_text(self):
         from anvil_client import Client
 
