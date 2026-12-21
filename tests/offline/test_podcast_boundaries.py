@@ -214,6 +214,27 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(job.audio_recovery(expected, dialogue, {**validation, "raw_clipped_samples": 1},
                                             {}, theme, transcripts, listened_turns=approved)["turns"], [1])
 
+    def test_abrupt_final_word_triggers_a_targeted_retry(self):
+        expected = ["We’ll get into what happened."]
+        transcripts = [["We'll get into what happ-"], ["We'll get into what happened."]]
+        turn = {"end_sample": 120000, "speech_end_sample": 118080}
+        dialogue = {"sample_rate": 48000, "turns": [turn]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        theme = path.with_name("theme.json")
+        result = job.audio_recovery(expected, dialogue, validation, {}, theme, transcripts)
+        self.assertEqual(result["turns"], [1])
+        turn["speech_end_sample"] = 115440
+        self.assertIsNone(job.audio_recovery(expected, dialogue, validation, {}, theme, transcripts))
+
+    def test_long_headline_tease_synthesizes_the_last_sentence_separately(self):
+        text = ("We are following the news across the weekend, including service outages, recovery updates, "
+                "and questions about where customers can get help. We’ll get into what happened.")
+        section = {"text": text}
+        job.split_headline_signoff(section)
+        self.assertEqual(section["text"], text)
+        self.assertEqual(section["within_turn_pauses"],
+                         [{"after": "and questions about where customers can get help.", "pause_ms": 200}])
+
     def test_repair_keeps_previous_cues_and_approved_text(self):
         from anvil_client import Client
 

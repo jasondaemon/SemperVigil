@@ -200,6 +200,17 @@ def apply_boundaries(sections, segments, policy, episode):
             previous.update(pause_ms=policy.get("story_pause_ms", 1400), overlap_ms=0)
 
 
+def split_headline_signoff(section):
+    """Synthesize the final sentence separately in longer headline teases."""
+    text = " ".join(section["text"].split())
+    sentences = re.split(r"(?<=[.!?]) (?=[A-Z])", text)
+    if len(text.split()) < 25 or len(sentences) < 2 or len(sentences[-1].split()) < 4:
+        return
+    anchor = " ".join(sentences[-2].split()[-8:])
+    if len(anchor) <= 200 and len(re.findall(r"(?<!\w)" + re.escape(anchor) + r"(?!\w)", text)) == 1:
+        section["within_turn_pauses"] = [{"after": anchor, "pause_ms": 200}]
+
+
 def render(episode, revision, theme_path, *, repair=None):
     send = audio_api(episode)
     current = reviewed_episode(send, revision)
@@ -241,6 +252,7 @@ def render(episode, revision, theme_path, *, repair=None):
             section["pronunciations"] = cues
         if "opening_bed" in music and not sections:
             section["pause_ms"] = 850
+            split_headline_signoff(section)
         sections.append(section)
     apply_boundaries(sections, current["script"]["segments"], policy, episode)
     render_key = sha256(json.dumps([music, sections], sort_keys=True).encode()).hexdigest()[:18]
@@ -304,6 +316,32 @@ def listening_approved_turns(policy, job, media, dialogue):
                  if turn["artifact"] == approved.get(str(index)))
 
 
+def terminal_cutoff_turns(expected, dialogue, transcripts):
+    """Use corroborating timing and a transcribed unfinished last word."""
+    from transcript_check import normalize
+
+    rate = dialogue.get("sample_rate", 48000)
+    cutoffs = set()
+    for index, (target, turn, *observations) in enumerate(
+        zip(expected, dialogue["turns"], *transcripts, strict=True), 1
+    ):
+        tail = turn.get("end_sample", 0) - turn.get("speech_end_sample", 0)
+        if not 0 < tail <= .045 * rate:
+            continue
+        words = normalize(target)
+        if not words:
+            continue
+        for observation in observations:
+            if not re.search(r"[a-zA-Z][-–—]\s*$", observation):
+                continue
+            heard = normalize(observation)
+            if (heard and heard[:-1] == words[:-1] and len(heard[-1]) >= 3
+                    and heard[-1] != words[-1] and words[-1].startswith(heard[-1])):
+                cutoffs.add(index)
+                break
+    return cutoffs
+
+
 def audio_recovery(expected, dialogue, validation, production, theme,
                    turn_transcripts=None, *, listened_turns=()):
     """Repair audio against the approved script or report the failed verification."""
@@ -311,9 +349,11 @@ def audio_recovery(expected, dialogue, validation, production, theme,
 
     recognized = dialogue.get("recognized_text") or ""
     has_transcript = turn_transcripts is not None or bool(recognized.strip())
+    cutoffs = set()
     if turn_transcripts is not None:
         edits = [edit for edit in turn_transcript_edits(expected, turn_transcripts)
                  if edit["turns"][0] not in listened_turns]
+        cutoffs = terminal_cutoff_turns(expected, dialogue, turn_transcripts)
     else:
         edits = transcript_edits(expected, recognized) if (
             has_transcript and not equivalent(" ".join(expected), recognized)
@@ -333,11 +373,14 @@ def audio_recovery(expected, dialogue, validation, production, theme,
         problems.append(f"Anvil detected an excessive continuous pause{duration}.")
     if not has_transcript:
         problems.append("Anvil returned no usable recognition text.")
+    if cutoffs:
+        problems.append("Possible cut-off final word in speaking turns "
+                        + ", ".join(map(str, sorted(cutoffs))) + ".")
 
     if not (problems or wording):
         return None
 
-    affected = sorted(clipped | wording)
+    affected = sorted(clipped | wording | cutoffs)
     # When quality diagnostics cannot identify a turn, allow a whole-episode retry from fresh takes.
     retry_turns = list(range(1, len(expected) + 1)) if (silence or not has_transcript or clip_count and not clipped) else affected
     attempts = production.get("audio_repair_attempts", 0)
