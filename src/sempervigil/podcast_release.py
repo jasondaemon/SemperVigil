@@ -349,10 +349,12 @@ def approve(conn, episode, request, subject):
     return state(conn, episode)
 
 
-def stage_illustrations(conn):
+def stage_illustrations(conn, *, audio_replacements=()):
     rows = conn.execute("""SELECT episode_id, revision FROM podcast_releases
         WHERE illustration_id IS NULL
-        ORDER BY approved_at NULLS LAST, episode_id LIMIT 4 FOR UPDATE SKIP LOCKED""").fetchall()
+          AND NOT (episode_id::text = ANY(%s))
+        ORDER BY approved_at NULLS LAST, episode_id LIMIT 4 FOR UPDATE SKIP LOCKED""",
+        (list(audio_replacements),)).fetchall()
     for episode, revision in rows:
         record = read_episode(conn, episode)
         metadata = {"suppressed": True, "event_illustration": {

@@ -1,9 +1,10 @@
 from datetime import datetime
 from html.parser import HTMLParser
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
-from sempervigil.podcast_site import archive, episode_page, front_player, publication_due, rss
+from sempervigil.podcast_site import archive, configured_replacements, episode_page, front_player, publication_due, rss
 
 
 class Players(HTMLParser):
@@ -62,6 +63,17 @@ class PodcastSiteTest(unittest.TestCase):
         self.assertTrue(item.findtext("link").endswith("/podcast/daily/"))
         self.assertTrue(item.find("enclosure").attrib["url"].endswith("/podcast/new-audio/episode.mp3?v=" + "a"*16))
         self.assertIn('/podcast/new-audio/episode.mp3?v=' + "a"*16, episode_page(replacement).decode())
+
+    def test_replacement_configuration_keeps_prior_episode_swaps(self):
+        original = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]
+        replacement = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"]
+        value = ",".join(f"{old}:{new}" for old, new in zip(original, replacement, strict=True))
+        with patch.dict("os.environ", {"SV_PODCAST_REPLACEMENT": value}):
+            self.assertEqual(configured_replacements(), dict(zip(replacement, original, strict=True)))
+        duplicate = f"{original[0]}:{replacement[0]},{original[0]}:{replacement[1]}"
+        with patch.dict("os.environ", {"SV_PODCAST_REPLACEMENT": duplicate}):
+            with self.assertRaises(ValueError):
+                configured_replacements()
 
     def test_publication_windows_use_eastern_time(self):
         self.assertFalse(publication_due(self.episode, datetime.fromisoformat("2026-12-22T08:59:00+00:00")))

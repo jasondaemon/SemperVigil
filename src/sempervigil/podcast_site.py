@@ -344,20 +344,26 @@ def publication_due(episode, now):
     return False
 
 
-def configured_replacement():
-    value = os.getenv("SV_PODCAST_REPLACEMENT")
-    if not value:
-        return None
-    original, replacement = map(UUID, value.split(":"))
-    if original == replacement:
-        raise ValueError("Podcast replacement requires two distinct episode IDs")
-    return str(original), str(replacement)
+def configured_replacements():
+    value = os.getenv("SV_PODCAST_REPLACEMENT", "").strip()
+    replacements = {}
+    originals = set()
+    for pair in value.split(",") if value else ():
+        original, replacement = (str(UUID(item.strip())) for item in pair.split(":"))
+        if original == replacement or original in originals or replacement in replacements:
+            raise ValueError("Podcast replacements require distinct originals and replacement episodes")
+        originals.add(original)
+        replacements[replacement] = original
+    if originals.intersection(replacements):
+        raise ValueError("Podcast replacements cannot replace another replacement episode")
+    return replacements
 
 
 def tick(conn, root, art_root, contact):
     if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtext('podcast-publication'))").fetchone()[0]:
         return
-    release.stage_illustrations(conn)
+    replacements = configured_replacements()
+    release.stage_illustrations(conn, audio_replacements=replacements)
     root.mkdir(mode=0o755, parents=True, exist_ok=True)
     canonical_pages = root.parent / ".cybernews-incremental/beta/.canonical"
     edition = canonical_pages / "front/index.html"
@@ -370,27 +376,27 @@ def tick(conn, root, art_root, contact):
         LEFT JOIN article_illustration_assignments asset
           ON asset.article_id=p.illustration_id AND asset.published_at IS NOT NULL AND asset.retired_at IS NULL
         WHERE p.approved_at IS NOT NULL
-          AND (p.published_at IS NOT NULL OR asset.article_id IS NOT NULL)
-        ORDER BY p.published_at DESC NULLS FIRST, p.approved_at DESC""").fetchall()
+          AND (p.published_at IS NOT NULL OR asset.article_id IS NOT NULL OR p.episode_id::text = ANY(%s))
+        ORDER BY p.published_at DESC NULLS FIRST, p.approved_at DESC""", (list(replacements),)).fetchall()
     entries = []
-    replacement = configured_replacement()
-    replacement_entry = None
-    original = read_episode(conn, replacement[0]) if replacement else None
-    original_was_released = replacement and any(
-        str(episode_id) == replacement[0] and published is not None for episode_id, _, published in rows
-    )
+    published_art = {str(episode_id): art_id for episode_id, art_id, published in rows if published is not None}
+    replacement_entries = {}
     now = conn.execute("SELECT date_trunc('second', now())").fetchone()[0]
     for episode_id, illustration_id, published in rows:
-        art = art_root / str(illustration_id)
-        if not published and not all((art / file).is_file() for file in ("ready.json", "hero.webp", "podcast-cover.png")):
-            continue
         episode = read_episode(conn, episode_id)
         is_replacement = episode["edition_slot"] == REPLACEMENT_SLOT
-        if is_replacement and not (
-            replacement and original_was_released and original
-            and str(episode_id) == replacement[1] and original["edition_slot"] == 1
-            and original["edition_date"] == episode["edition_date"]
-        ):
+        if is_replacement:
+            original_id = replacements.get(str(episode_id))
+            if original_id not in published_art:
+                continue
+            original = read_episode(conn, original_id)
+            if (not original or original["edition_slot"] != 1
+                    or original["edition_date"] != episode["edition_date"]):
+                continue
+            if illustration_id is None:
+                illustration_id = published_art[original_id]
+        art = art_root / str(illustration_id)
+        if not published and not all((art / file).is_file() for file in ("ready.json", "hero.webp", "podcast-cover.png")):
             continue
         fresh = published is None
         if fresh:
@@ -408,20 +414,18 @@ def tick(conn, root, art_root, contact):
                 logging.getLogger(__name__).exception("Podcast episode %s could not be staged", episode_id)
                 continue
         if is_replacement:
-            replacement_entry = episode
+            replacement_entries[original_id] = episode
         else:
             entries.append(episode)
     released = entries.copy()
-    if replacement_entry:
-        for index, episode in enumerate(entries):
-            if episode["id"] == original["id"]:
-                entries[index] = dict(
-                    replacement_entry, id=episode["id"], media_id=replacement_entry["id"],
-                    edition_slot=episode["edition_slot"], guid=episode["guid"],
-                    episode_number=episode["episode_number"], published_at=episode["published_at"],
-                )
-                released.append(replacement_entry)
-                break
+    for index, episode in enumerate(entries):
+        if replacement_entry := replacement_entries.get(str(episode["id"])):
+            entries[index] = dict(
+                replacement_entry, id=episode["id"], media_id=replacement_entry["id"],
+                edition_slot=episode["edition_slot"], guid=episode["guid"],
+                episode_number=episode["episode_number"], published_at=episode["published_at"],
+            )
+            released.append(replacement_entry)
     entries.sort(key=lambda e: (e["published_at"], e["episode_number"]), reverse=True)
     for episode in entries:
         atomic_write(root / str(episode["id"]) / "index.html", episode_page(episode, chrome, entries[:4], news))
