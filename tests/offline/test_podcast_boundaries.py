@@ -90,6 +90,30 @@ class BoundaryTests(unittest.TestCase):
             "revision": "rev", "error": "Ada's review notes must contain 1–4000 characters.",
         })
 
+    def test_full_rereview_keeps_prior_decisions_in_view_after_segment_removal(self):
+        first = {"voice": "jason", "text": "This is the opening."}
+        removed = {"voice": "jason", "text": "This story was outside the edition window."}
+        closing = {"voice": "jason", "text": "Here is the revised closing."}
+        episode = {
+            "current_revision": "new",
+            "script": {"segments": [first, closing]},
+            "review_baseline": {
+                "revision": "approved",
+                "script": {"segments": [first, removed]},
+                "recent_holds": ["Remove the story outside the edition window."],
+            },
+        }
+        with patch.object(review, "run_review", return_value={"decision": "pass", "notes": "Fixed."}) as run:
+            review.review_verdict(episode)
+
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[1]["prior_review"], {
+            "approved_revision": "approved",
+            "unchanged_segments": [1],
+            "recent_holds": episode["review_baseline"]["recent_holds"],
+        })
+        self.assertEqual(run.call_args.args[1]["script"], episode["script"])
+
     def test_rejected_review_submission_records_field_without_echoing_notes(self):
         response = HTTPError("", 422, "Unprocessable Entity", {}, BytesIO(json.dumps({
             "detail": [{"loc": ["body", "notes"], "input": "draft review text"}],

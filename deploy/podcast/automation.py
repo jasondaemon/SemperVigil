@@ -121,7 +121,8 @@ Eastern calendar time for the specific release or development it describes. Frid
 are distinct. Hold if a mistaken date shifts a reported development out of the intended
 window or contradicts another material date stated in the episode. Clearly dated and attributed
 updates after that cutoff may be included when the narration labels them as later updates. Review the supplied draft and its
-source notes directly; a pending episode does not yet have public show notes. Use public web research
+source notes directly. The publisher builds the show notes from the citations on the saved segments.
+Check those citations for coverage and accuracy. A separate show-notes draft is unnecessary. Use public web research
 to verify material factual claims. If primary evidence is unavailable and
 a consequential claim cannot be verified, return hold with concise affected turns and corrections.
 Return pass only if material claims are verified and the show notes support them.
@@ -168,6 +169,24 @@ return decision "full" so the workflow runs complete review before approval.
         verdict = run_review(focused_prompt, content | {"review_scope": scope}, scoped_schema, timeout=240)
         if verdict["decision"] != "full":
             return verdict
+    baseline = episode.get("review_baseline")
+    if baseline:
+        approved_segments = baseline["script"]["segments"]
+        content["prior_review"] = {
+            "approved_revision": baseline["revision"],
+            "unchanged_segments": [
+                index for index, segment in enumerate(episode["script"]["segments"], 1)
+                if segment in approved_segments
+            ],
+            "recent_holds": baseline.get("recent_holds", []),
+        }
+        prompt += """
+Review the complete script for continuity and any effect the edits have on the approved material.
+Prior review notes are evidence about earlier revisions. Use them to confirm the fixes held.
+For an unchanged segment, reopen a prior approval only when you identify a specific material
+problem supported by the evidence or a changed relationship to the surrounding script.
+When a correction is needed, specify the smallest edit that resolves the issue.
+"""
     return run_review(prompt, content | {"script": episode["script"]}, REVIEW_SCHEMA,
                       timeout=510 if scope is not None else 750)
 
