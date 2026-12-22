@@ -384,7 +384,7 @@ def sentence_indexes(expected, units, differences):
                    for left, right in offsets)]
 
 
-def supported_sentence_edit(expected, dialogue, edit, aliases, names):
+def supported_sentence_edit(expected, dialogue, edit, aliases, names, phonetics=None):
     from transcript_check import normalize, recognized_words
 
     # Keep amounts, dates, versions and negations on the stricter turn gate.
@@ -401,7 +401,7 @@ def supported_sentence_edit(expected, dialogue, edit, aliases, names):
     sentences = dialogue.get("turn_verification", {}).get("sentences", {}).get(str(turn), {})
     return bool(choices) and all(
         (reference := normalize(units[index-1])) ==
-        recognized_words(reference, sentences.get(str(index), ""), aliases, names)
+        recognized_words(reference, sentences.get(str(index), ""), aliases, names, phonetics)
         for index in choices
     )
 
@@ -417,10 +417,10 @@ def disputed_sentences(expected, dialogue, edits, whole_turns):
         if turn in whole_turns:
             continue
         units = dialogue["turns"][turn - 1].get("speech_units", [])
-        if len(units) < 2:
+        if not units:
             continue
         selected = sentence_indexes(expected[turn - 1], units, differences)
-        if 0 < len(selected) < len(units) and len(selected) <= remaining:
+        if 0 < len(selected) <= remaining:
             repairs[str(turn)] = selected
             remaining -= len(selected)
     return repairs
@@ -435,6 +435,7 @@ def audio_recovery(expected, dialogue, validation, production, theme,
     has_transcript = turn_transcripts is not None or bool(recognized.strip())
     policy = json.loads(theme.read_text())
     cutoffs = set()
+    attempts = production.get("audio_repair_attempts", 0)
     if turn_transcripts is not None:
         names = [
             {word for term in (turn.get("pronunciation_overrides") or {})
@@ -443,10 +444,18 @@ def audio_recovery(expected, dialogue, validation, production, theme,
             for turn in dialogue["turns"]
         ]
         aliases = policy.get("name_aliases", {})
+        phonetics = [
+            {" ".join(normalize(term)): [term, cue, *aliases.get(term, ())]
+             for term, cue in (turn.get("pronunciation_overrides") or {}).items()
+             if term[0].isupper() and not term.isupper() and not any(char.isdigit() for char in term)
+             and spoken_cue(cue)}
+            for turn in dialogue["turns"]
+        ] if attempts else [{} for _ in dialogue["turns"]]
         edits = [edit for edit in turn_transcript_edits(
-            expected, turn_transcripts, aliases, proper_names=names)
+            expected, turn_transcripts, aliases, proper_names=names, phonetics=phonetics)
                  if edit["turns"][0] not in listened_turns
-                 and not supported_sentence_edit(expected, dialogue, edit, aliases, names[edit["turns"][0]-1])]
+                 and not supported_sentence_edit(expected, dialogue, edit, aliases, names[edit["turns"][0]-1],
+                                                 phonetics[edit["turns"][0]-1])]
         cutoffs = terminal_cutoff_turns(expected, dialogue, turn_transcripts)
     else:
         edits = transcript_edits(expected, recognized) if (
@@ -486,7 +495,6 @@ def audio_recovery(expected, dialogue, validation, production, theme,
     affected = sorted(clipped | wording | cutoffs | set(malformed_cues))
     # When quality diagnostics cannot identify a turn, allow a whole-episode retry from fresh takes.
     retry_turns = list(range(1, len(expected) + 1)) if (silence or not has_transcript or clip_count and not clipped) else affected
-    attempts = production.get("audio_repair_attempts", 0)
     fallback = policy.get("pronunciation_repair", {})
     overrides = {}
     for edit in edits:

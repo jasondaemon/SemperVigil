@@ -198,6 +198,23 @@ class BoundaryTests(unittest.TestCase):
             job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
                                theme, **options)
 
+    def test_registered_names_get_one_local_retry_then_can_clear_on_a_close_reading(self):
+        theme = path.with_name("theme.json")
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        for name, cue, heard in (("Ivanti", "ee von tee", "Yvonne Te"), ("Nomios", "NOH-mee-ohs", "No Meo")):
+            expected = [f"The report says {name} confirmed 4690 cases."]
+            recognized = [[f"The report says {heard} confirmed 4690 cases."]]
+            dialogue = {"turns": [{"speech_units": expected, "pronunciation_overrides": {name: cue}}]}
+            first = job.audio_recovery(expected, dialogue, validation, {}, theme, recognized)
+            self.assertEqual(first["sentence_repairs"], {"1": [1]})
+            self.assertIsNone(job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 1},
+                                                theme, recognized))
+            for other in (f"{heard} confirmed 4960", f"{heard} never confirmed 4690",
+                          "Microsoft confirmed 4690", "confirmed 4690"):
+                changed = [[f"The report says {other} cases."]]
+                self.assertIsNotNone(job.audio_recovery(expected, dialogue, validation,
+                                                       {"audio_repair_attempts": 1}, theme, changed))
+
     def test_mastered_sentence_evidence_resolves_only_nonmaterial_disputes(self):
         expected = ["The team issued a notice. Install patch 4690."]
         dialogue = {"turns": [{"speech_units": ["The team issued a notice.", "Install patch 4690."]}],

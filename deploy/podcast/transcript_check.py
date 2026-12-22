@@ -197,7 +197,7 @@ def slight_name_variation(expected, actual):
             and expected[prefix + 2:] == actual[prefix + 2:])
 
 
-def recognized_words(reference, recognized, name_aliases, proper_names=()):
+def recognized_words(reference, recognized, name_aliases, proper_names=(), phonetics=None):
     words = " " + " ".join(normalize(recognized)) + " "
     expected = " " + " ".join(reference) + " "
     for name, variants in name_aliases.items():
@@ -217,14 +217,19 @@ def recognized_words(reference, recognized, name_aliases, proper_names=()):
                     and reference[start] in proper_names
                     and slight_name_variation(reference[start], spoken[heard_start])):
                 spoken[heard_start] = reference[start]
+    if phonetics:
+        from pronunciation_match import name_substitutions
+        matches = list(name_substitutions(reference, spoken, phonetics))
+        for first, last, replacement, _ in reversed(matches):
+            spoken[first:last] = replacement
     return spoken
 
 
-def transcript_edits(expected, recognized, name_aliases=None, *, proper_names=()):
+def transcript_edits(expected, recognized, name_aliases=None, *, proper_names=(), phonetics=None):
     """Map transcript edits to one-based speaking turns."""
     turns = [normalize(turn) for turn in expected]
     reference = [word for turn in turns for word in turn]
-    actual = recognized_words(reference, recognized, name_aliases or {}, proper_names)
+    actual = recognized_words(reference, recognized, name_aliases or {}, proper_names, phonetics)
     if not actual or not reference:
         return []
     ends = list(accumulate(map(len, turns)))
@@ -252,16 +257,17 @@ def affected_turns(expected, recognized):
 
 
 
-def turn_transcript_edits(expected, transcripts, name_aliases=None, *, proper_names=None):
+def turn_transcript_edits(expected, transcripts, name_aliases=None, *, proper_names=None, phonetics=None):
     """A turn needs positive evidence from at least one unprompted decoder."""
     edits = []
     for index, (target, *observations) in enumerate(zip(expected, *transcripts, strict=True), 1):
         reference = normalize(target)
         names = proper_names[index - 1] if proper_names else ()
-        if any(observation and reference == recognized_words(reference, observation, name_aliases or {}, names)
+        cues = phonetics[index - 1] if phonetics else None
+        if any(observation and reference == recognized_words(reference, observation, name_aliases or {}, names, cues)
                for observation in observations):
             continue
-        candidates = [transcript_edits([target], observation, name_aliases, proper_names=names)
+        candidates = [transcript_edits([target], observation, name_aliases, proper_names=names, phonetics=cues)
                       for observation in observations if normalize(observation)]
         if candidates:
             differences = min(candidates, key=lambda group: sum(
