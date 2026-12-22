@@ -1,6 +1,6 @@
 # CyberNews speech guide
 
-Use the notes below while writing the first draft for either show. Keep the correct spelling in the saved script and the exact source details in the show notes. Use Anvil's [shared pronunciation guide](../../deploy/podcast/pronunciation-guide.json) for recurring names and the episode's pronunciation field for new ones.
+Use the notes below while writing the first draft for either show. Keep the correct spelling in the saved script and the exact source details in the show notes. Use Anvil's [shared pronunciation guide](../../deploy/podcast/pronunciation-guide.json) for recurring names and the episode's pronunciation field for new ones. Use `written term=spoken sound`, such as `TAURON=TOW-ron`. Keep explanations and stress notes out of the spoken cue.
 
 | Recurring difficulty | Drafting rule |
 | --- | --- |
@@ -12,4 +12,4 @@ Use the notes below while writing the first draft for either show. Keep the corr
 | Several conditional instructions in one breath | Keep the qualifying condition next to its action and use one action per sentence. For a brief, give the urgent safe next step and link the full procedure. |
 | Terms repeatedly misrecognized in an unchanged sentence, such as forensic triage | Use an accurate plain-language description where the distinction is preserved. Keep the formal term in the notes. Retain an exact term when it changes the meaning or audience. |
 
-When a recording fails verification, Anvil can regenerate only flagged turns using fresh seeds, smaller speaking units and available phonetic cues. The workflow allows two ordinary audio repairs and a third when an unused pronunciation cue applies. Each mix goes through the transcript and sound checks again. A script wording correction goes back to Maya and Ada after the audio repairs are exhausted. A render interruption or inference failure has its own two checkpoint retries.
+When a recording fails verification, Anvil can regenerate only flagged turns using fresh seeds, smaller speaking units and available phonetic cues. The workflow allows two ordinary audio repairs and a third when an unused pronunciation cue applies. Each mix goes through the transcript and sound checks again. Pronunciation and transcript failures that exhaust repairs stay on hold with the unverified turns recorded in Admin. A render interruption or inference failure has its own two checkpoint retries.
