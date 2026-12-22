@@ -406,6 +406,10 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(equivalent("Four lookalike apps.", "Five look alike apps."))
         self.assertFalse(equivalent("One billion dollars", "one billion"))
         self.assertFalse(equivalent("Patch BNSF four six nine zero", "Patch BNSF 40690"))
+        self.assertTrue(equivalent("Install version twenty-seven point three point one.", "Install version 27.3.1."))
+        self.assertFalse(equivalent("Install version twenty-seven point three point one.", "Install version 27.3.2."))
+        self.assertTrue(equivalent("From twenty twenty through twenty twenty-one.", "From 2020 through 2021."))
+        self.assertFalse(equivalent("From twenty twenty through twenty twenty-one.", "From 2020 through 2022."))
         self.assertTrue(equivalent("Upgrade to nine point four point zero point zero three three.",
                                    "Upgrade to 9.4.0.033."))
         self.assertFalse(equivalent("Upgrade to nine point four point zero point zero three three.",

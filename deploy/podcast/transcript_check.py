@@ -66,7 +66,10 @@ _ORDINALS.update(dict(zip("thirtieth fortieth fiftieth sixtieth seventieth eight
 
 
 _DIGIT = r"(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine)"
-_VERSION_SPOKEN = re.compile(rf"\b{_DIGIT}(?:[ -]+{_DIGIT})*(?: +point +{_DIGIT}(?:[ -]+{_DIGIT})*){{2,}}\b")
+_TENS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+_UNIT = "one|two|three|four|five|six|seven|eight|nine"
+_VERSION_COMPONENT = rf"(?:(?:{_TENS})[ -](?:{_UNIT})|(?:\d+|{_DIGIT})(?:[ -]+{_DIGIT})*)"
+_VERSION_SPOKEN = re.compile(rf"\b{_VERSION_COMPONENT}(?: +point +{_VERSION_COMPONENT}){{2,}}\b")
 _YEAR_WORD = r"(?:eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?"
 _MONTHS = ("january", "february", "march", "april", "may", "june",
            "july", "august", "september", "october", "november", "december")
@@ -77,9 +80,15 @@ _DATE_WITH_SPLIT_YEAR = re.compile(
 
 
 def spoken_version(match):
-    parts = match[0].split(" point ")
-    return ".".join("".join(str(_NUMBERS.get(digit, digit)) for digit in re.split(r"[ -]+", part.strip()))
-                    for part in parts)
+    components = []
+    for part in match[0].split(" point "):
+        tokens = re.split(r"[ -]+", part.strip())
+        numbers = [_NUMBERS.get(token, token) for token in tokens]
+        if len(numbers) == 2 and tokens[0] in _TENS.split("|"):
+            components.append(str(sum(numbers)))
+        else:
+            components.append("".join(map(str, numbers)))
+    return ".".join(components)
 
 
 def spoken_year(match):
@@ -91,7 +100,7 @@ def normalize(text):
     text = unicodedata.normalize("NFKD", text.casefold().replace("’", "'").replace("—", " ").replace("–", " "))
     text = "".join(c for c in text if not unicodedata.combining(c))
     text = _VERSION_SPOKEN.sub(spoken_version, text)
-    text = re.sub(rf"\b(in|since|during|through) twenty ({_YEAR_WORD})\b", spoken_year, text)
+    text = re.sub(rf"\b(in|since|during|through|from|of) twenty ({_YEAR_WORD})\b", spoken_year, text)
     for pattern, replace in _ALIASES:
         text = re.sub(pattern, replace, text)
     text = re.sub(rf"\b(at|was) (1[0-2]|[1-9])[.:]([0-5]\d) (?=(?:{_WEEKDAYS}|am|pm|morning|evening)\b)",
