@@ -387,8 +387,12 @@ def sentence_indexes(expected, units, differences):
 def supported_sentence_edit(expected, dialogue, edit, aliases, names):
     from transcript_check import normalize, recognized_words
 
-    # A disputed number or negation needs more than a single isolated decoder.
-    material = re.compile(r"\d|\b(?:no|not|never|without|cannot)\b|n.t\b")
+    # Keep amounts, dates, versions and negations on the stricter turn gate.
+    material = re.compile(
+        r"\d|n['’]t\b|\b(?:no|not|never|none|without|cannot|dollars?|euros?|pounds?|yen|cents?|percent|"
+        r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|"
+        r"july|august|september|october|november|december)\b"
+    )
     if any(material.search(edit[field]) for field in ("changed", "recognized")):
         return False
     turn = edit["turns"][0]
