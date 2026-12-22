@@ -396,9 +396,11 @@ class BoundaryTests(unittest.TestCase):
         episode = {"id": "episode", "current_revision": "rev", "production": {"anvil_job_id": "job"}}
         with (patch.object(review, "api") as api,
               patch.object(review, "anvil", side_effect=ValueError(
-                  "[Errno -3] Temporary failure in name resolution"))):
-            self.assertIn("audio handoff will retry", review.audio(episode))
-            api.assert_not_called()
+                  "[Errno -3] Temporary failure in name resolution")),
+              patch("builtins.print") as log):
+            self.assertIsNone(review.audio(episode))
+        api.assert_not_called()
+        self.assertIn("audio handoff will retry", log.call_args.args[0])
 
     def test_exhausted_reviewer_errors_report_failure(self):
         episode = {"id": "episode", "current_revision": "rev"}
