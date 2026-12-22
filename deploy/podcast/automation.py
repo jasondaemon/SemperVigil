@@ -367,7 +367,8 @@ def audio(episode):
         # Transport interruptions are retryable; the Anvil idempotency key and saved job
         # receipt keep a retry from producing a second recording.
         if retryable_anvil_error(error):
-            return f"{eid} audio handoff will retry: {error}"
+            print(f"{eid} audio handoff will retry: {error}")
+            return
         api("audio",f"{eid}/production",{"revision":revision,"anvil_job_id":job,"error":error})
         return f"{eid} requires attention: {error}"
 

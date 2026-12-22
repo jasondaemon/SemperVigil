@@ -156,6 +156,19 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(sections[2]['pause_ms'], 250)
         self.assertEqual(sections[4]['performance']['context'], 'Clear')
 
+    def test_transport_timeout_leaves_the_current_job_eligible_for_retry(self):
+        episode = {"id": "episode", "current_revision": "rev",
+                   "production": {"anvil_job_id": "current-job"}}
+        with (
+            patch.object(review, "anvil", side_effect=ValueError("Anvil transport timeout")) as anvil,
+            patch.object(review, "api") as api,
+            patch("builtins.print") as log,
+        ):
+            self.assertIsNone(review.audio(episode))
+        anvil.assert_called_once_with("status", "current-job")
+        api.assert_not_called()
+        log.assert_called_once_with("episode audio handoff will retry: Anvil transport timeout")
+
     def test_audio_recovery_targets_clipping_and_real_transcript_edits(self):
         expected = ["The PHP API is ready.", "Correct the setting.", "Close the review."]
         dialogue = {"recognized_text": "The P H P A P I is ready. Check the setting. Close the review.",
