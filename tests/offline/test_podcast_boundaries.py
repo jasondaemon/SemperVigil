@@ -186,6 +186,7 @@ class BoundaryTests(unittest.TestCase):
         dialogue = {"sample_rate": 1000, "turns": [{
             "speech_units": ["The setup is ready.", "Install patch 4690.", "The review is closed."],
             "start_sample": 2000, "end_sample": 7200,
+            "speech_unit_ranges": [[2000, 3600], [3800, 5100], [5300, 7200]],
         }]}
         validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
         theme = path.with_name("theme.json")
@@ -193,7 +194,7 @@ class BoundaryTests(unittest.TestCase):
         repair = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 1},
                                     theme, **options)
         self.assertEqual(repair["sentence_repairs"], {"1": [2]})
-        with self.assertRaisesRegex(ValueError, r"4690.*4960.*/mp3#t=2.00,7.20"):
+        with self.assertRaisesRegex(ValueError, r"4690.*4960.*/mp3#t=3.55,5.35"):
             job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
                                theme, **options)
 

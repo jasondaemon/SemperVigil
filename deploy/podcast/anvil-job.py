@@ -523,7 +523,15 @@ def audio_recovery(expected, dialogue, validation, production, theme,
         audio = audio_url
         if first_turn and (rate := dialogue.get("sample_rate")):
             turn = dialogue["turns"][first_turn - 1]
-            audio += f"#t={turn['start_sample'] / rate:.2f},{turn['end_sample'] / rate:.2f}"
+            start, end = turn["start_sample"], turn["end_sample"]
+            if edits and (ranges := turn.get("speech_unit_ranges")):
+                first_edit = edits[0]
+                units = sentence_indexes(expected[first_turn-1], turn.get("speech_units", []), [first_edit])
+                if units and len(ranges) == len(turn["speech_units"]):
+                    first, last = ranges[units[0]-1][0], ranges[units[-1]-1][1]
+                    if start <= first < last <= end:
+                        start, end = max(start, first-rate//4), min(end, last+rate//4)
+            audio += f"#t={start / rate:.2f},{end / rate:.2f}"
         detail = f"Private Anvil audio {audio}. {detail}"
     if edits:
         edit = edits[0]
