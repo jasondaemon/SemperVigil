@@ -137,13 +137,24 @@ def reviewed_episode(send, revision):
     return current
 
 
+def spoken_cue(value):
+    """Keep the spoken form only, including in older drafts that mixed in notes."""
+    spoken = re.split(r"[,;:()\n]", value, maxsplit=1)[0].strip()
+    if (not 0 < len(spoken) <= 100 or len(spoken.split()) > 12
+            or not re.fullmatch(r"[\w .’'\-–]+", spoken)
+            or re.search(r"\b(?:syllables?|rhymes?|pronounc\w*|stress\w*|sounds like|as in)\b",
+                         spoken, re.IGNORECASE)):
+        return None
+    return spoken
+
+
 def pronunciation_cues(entries):
     cues = {}
     for entry in entries:
         written, separator, spoken = entry.partition("=")
-        written, spoken = written.strip(), spoken.strip()
-        if separator and 0 < len(written) <= 80 and 0 < len(spoken) <= 160 and "\n" not in written + spoken:
-            cues[written] = spoken
+        written = written.strip()
+        if separator and 0 < len(written) <= 80 and "\n" not in written and (cue := spoken_cue(spoken)):
+            cues[written] = cue
     return cues
 
 
@@ -268,7 +279,8 @@ def render(episode, revision, theme_path, *, repair=None):
             raise ValueError("The failed job is no longer eligible for automatic repair.")
         attempt = production.get("audio_repair_attempts", 0) + 1
         for index, (section, previous) in enumerate(zip(sections, previous_turns, strict=True), 1):
-            prior_cues = previous.get("pronunciation_overrides") or {}
+            prior_cues = {term: clean for term, value in (previous.get("pronunciation_overrides") or {}).items()
+                          if (clean := spoken_cue(value))}
             cues = merged_pronunciations(overrides.get(index, {}), prior_cues)
             if cues:
                 section["pronunciations"] = merged_pronunciations(cues, section.get("pronunciations", {}))
@@ -349,9 +361,17 @@ def audio_recovery(expected, dialogue, validation, production, theme,
 
     recognized = dialogue.get("recognized_text") or ""
     has_transcript = turn_transcripts is not None or bool(recognized.strip())
+    policy = json.loads(theme.read_text())
     cutoffs = set()
     if turn_transcripts is not None:
-        edits = [edit for edit in turn_transcript_edits(expected, turn_transcripts)
+        names = [
+            {word for term in (turn.get("pronunciation_overrides") or {})
+             if term.isalpha() and term[0].isupper() and not term.isupper()
+             for word in normalize(term)}
+            for turn in dialogue["turns"]
+        ]
+        edits = [edit for edit in turn_transcript_edits(
+            expected, turn_transcripts, policy.get("name_aliases", {}), proper_names=names)
                  if edit["turns"][0] not in listened_turns]
         cutoffs = terminal_cutoff_turns(expected, dialogue, turn_transcripts)
     else:
@@ -363,6 +383,12 @@ def audio_recovery(expected, dialogue, validation, production, theme,
     clipped = {index for index, turn in enumerate(dialogue["turns"], 1)
                if clip_count and turn.get("raw_clipped_samples", 0)}
     wording = {turn for edit in edits for turn in edit["turns"]}
+    malformed_cues = {}
+    for index, (text, turn) in enumerate(zip(expected, dialogue["turns"], strict=True), 1):
+        for term, value in (turn.get("pronunciation_overrides") or {}).items():
+            clean = spoken_cue(value)
+            if clean != value and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.IGNORECASE):
+                malformed_cues.setdefault(index, {})[term] = clean or term
     problems = []
     if clip_count:
         where = " in spoken turns " + ", ".join(map(str, sorted(clipped))) if clipped else ""
@@ -376,15 +402,18 @@ def audio_recovery(expected, dialogue, validation, production, theme,
     if cutoffs:
         problems.append("Possible cut-off final word in speaking turns "
                         + ", ".join(map(str, sorted(cutoffs))) + ".")
+    if malformed_cues:
+        problems.append("Pronunciation instructions were embedded in speaking turns "
+                        + ", ".join(map(str, sorted(malformed_cues))) + ".")
 
     if not (problems or wording):
         return None
 
-    affected = sorted(clipped | wording | cutoffs)
+    affected = sorted(clipped | wording | cutoffs | set(malformed_cues))
     # When quality diagnostics cannot identify a turn, allow a whole-episode retry from fresh takes.
     retry_turns = list(range(1, len(expected) + 1)) if (silence or not has_transcript or clip_count and not clipped) else affected
     attempts = production.get("audio_repair_attempts", 0)
-    fallback = json.loads(theme.read_text()).get("pronunciation_repair", {})
+    fallback = policy.get("pronunciation_repair", {})
     overrides = {}
     for edit in edits:
         for turn in edit["turns"]:
@@ -392,8 +421,9 @@ def audio_recovery(expected, dialogue, validation, production, theme,
             # Keep the syllables and stress of an approved cue, trying spaces
             # where the first take used hyphens between syllables.
             candidates = {
-                " ".join(normalize(term)): (term, re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", " ", cue))
+                " ".join(normalize(term)): (term, re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", " ", clean))
                 for term, cue in applied.items()
+                if (clean := spoken_cue(cue))
             }
             candidates.update({" ".join(normalize(term)): (term, cue) for term, cue in fallback.items()})
             active_cues = {" ".join(normalize(term)): cue for term, cue in applied.items()}
@@ -402,6 +432,8 @@ def audio_recovery(expected, dialogue, validation, production, theme,
                     continue
                 if re.search(rf"(?<![\w']){re.escape(normalized)}(?![\w'])", edit["changed"]):
                     overrides.setdefault(turn, {})[written] = spoken
+    for turn, cues in malformed_cues.items():
+        overrides.setdefault(turn, {}).update(cues)
     if retry_turns and (attempts < 2 or attempts < 3 and overrides):
         return {"action": "repair", "theme": theme, "turns": retry_turns, "overrides": overrides}
 

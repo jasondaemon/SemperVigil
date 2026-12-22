@@ -189,6 +189,35 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(result["turns"], [1])
         self.assertEqual(result["overrides"], {1: {"staffed": "staft"}})
 
+    def test_legacy_cue_comment_is_stripped_and_the_spoken_take_is_repaired(self):
+        raw = "TOW-ron, first syllable rhymes with cow"
+        self.assertEqual(job.pronunciation_cues([f"TAURON={raw}", "Other=stress the first syllable"]),
+                         {"TAURON": "TOW-ron"})
+        dialogue = {"turns": [{"pronunciation_overrides": {"TAURON": raw}}]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        result = job.audio_recovery(["TAURON reopened."], dialogue, validation, {"audio_repair_attempts": 2},
+                                    path.with_name("theme.json"), [["TAURON reopened."]])
+        self.assertEqual(result["turns"], [1])
+        self.assertEqual(result["overrides"], {1: {"TAURON": "TOW-ron"}})
+
+    def test_name_variants_preserve_words_and_numbers_around_the_name(self):
+        from transcript_check import turn_transcript_edits
+
+        aliases = {"Ivanti": ["Ivan T"], "Nomios": ["Noh Meos"]}
+        target = ["Ivanti attributed the report to Nomios and found 18 cases."]
+        good = [["Ivan T attributed the report to Noh Meos and found 18 cases."]]
+        self.assertEqual(turn_transcript_edits(target, good, aliases), [])
+        wrong_number = [[good[0][0].replace("18", "80")]]
+        self.assertEqual([e["changed"] for e in turn_transcript_edits(target, wrong_number, aliases)], ["18"])
+        unnamed = [["The report found 18 cases."]]
+        self.assertTrue(turn_transcript_edits(target, unnamed, aliases))
+        almost = [["Ivante attributed the report to Nomios and found 18 cases."]]
+        self.assertTrue(turn_transcript_edits(target, almost))
+        self.assertEqual(turn_transcript_edits(target, almost, proper_names=[{"ivanti"}]), [])
+        changed_verb = [[almost[0][0].replace("found", "fund")]]
+        self.assertEqual([e["changed"] for e in turn_transcript_edits(
+            target, changed_verb, proper_names=[{"ivanti"}])], ["found"])
+
     def test_listening_approval_is_pinned_and_preserves_other_audio_checks(self):
         expected = ["Orlen reopened.", "Install patch 4690."]
         transcripts = [["Orland reopened.", "Install patch 4690."]]

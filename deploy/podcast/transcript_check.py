@@ -174,11 +174,48 @@ def equivalent(expected, recognized):
     return bool(recognized) and normalize(expected) == normalize(recognized)
 
 
-def transcript_edits(expected, recognized):
+def slight_name_variation(expected, actual):
+    if (not expected.isalpha() or not actual.isalpha() or min(len(expected), len(actual)) < 5
+            or expected[:2] != actual[:2] or abs(len(expected) - len(actual)) > 1):
+        return False
+    prefix = next((i for i, pair in enumerate(zip(expected, actual)) if pair[0] != pair[1]),
+                  min(len(expected), len(actual)))
+    if len(expected) != len(actual):
+        short, long = sorted((expected, actual), key=len)
+        return short[prefix:] == long[prefix + 1:]
+    return (expected[prefix + 1:] == actual[prefix + 1:]
+            or expected[prefix:prefix + 2] == actual[prefix:prefix + 2][::-1]
+            and expected[prefix + 2:] == actual[prefix + 2:])
+
+
+def recognized_words(reference, recognized, name_aliases, proper_names=()):
+    words = " " + " ".join(normalize(recognized)) + " "
+    expected = " " + " ".join(reference) + " "
+    for name, variants in name_aliases.items():
+        canonical = " ".join(normalize(name))
+        if not canonical or f" {canonical} " not in expected:
+            continue
+        for variant in sorted(variants, key=len, reverse=True):
+            phrase = " ".join(normalize(variant))
+            if phrase:
+                words = re.sub(r"(?<= )" + re.escape(phrase) + r"(?= )", lambda _: canonical, words)
+    spoken = words.split()
+    if proper_names:
+        for tag, start, end, heard_start, heard_end in SequenceMatcher(
+            None, reference, spoken, autojunk=False
+        ).get_opcodes():
+            if (tag == "replace" and end - start == heard_end - heard_start == 1
+                    and reference[start] in proper_names
+                    and slight_name_variation(reference[start], spoken[heard_start])):
+                spoken[heard_start] = reference[start]
+    return spoken
+
+
+def transcript_edits(expected, recognized, name_aliases=None, *, proper_names=()):
     """Map transcript edits to one-based speaking turns."""
     turns = [normalize(turn) for turn in expected]
     reference = [word for turn in turns for word in turn]
-    actual = normalize(recognized)
+    actual = recognized_words(reference, recognized, name_aliases or {}, proper_names)
     if not actual or not reference:
         return []
     ends = list(accumulate(map(len, turns)))
@@ -204,13 +241,17 @@ def affected_turns(expected, recognized):
 
 
 
-def turn_transcript_edits(expected, transcripts):
-    """A turn needs positive exact evidence from at least one unprompted decoder."""
+def turn_transcript_edits(expected, transcripts, name_aliases=None, *, proper_names=None):
+    """A turn needs positive evidence from at least one unprompted decoder."""
     edits = []
     for index, (target, *observations) in enumerate(zip(expected, *transcripts, strict=True), 1):
-        if any(equivalent(target, observation) for observation in observations):
+        reference = normalize(target)
+        names = proper_names[index - 1] if proper_names else ()
+        if any(observation and reference == recognized_words(reference, observation, name_aliases or {}, names)
+               for observation in observations):
             continue
-        candidates = [transcript_edits([target], observation) for observation in observations if normalize(observation)]
+        candidates = [transcript_edits([target], observation, name_aliases, proper_names=names)
+                      for observation in observations if normalize(observation)]
         if candidates:
             differences = min(candidates, key=lambda group: sum(
                 max(len(edit["changed"].split()), len(edit["recognized"].split()), 1) for edit in group))

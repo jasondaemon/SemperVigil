@@ -13,7 +13,20 @@
     "staffed": "staft",
     "Orlen": "orlin",
     "attendants": "attendants",
-    "traveled": "TRAV-uhld"
+    "traveled": "TRAV-uhld",
+    "Ivanti": "ee von tee",
+    "ClickDimensions": "Click Dimensions",
+    "Kubernetes": "koo ber NET eez"
+  },
+  "name_aliases": {
+    "Ivanti": ["ivantee", "ivan t", "ivant", "ee von tee"],
+    "Ivanti's": ["ivantees", "ivan tees", "ee von tees"],
+    "ClickDimensions": ["click dimensions", "click dih men shunz", "click dhmen shuns"],
+    "Nomios": ["nohmeos", "nohme os", "noh meos", "no meos", "noh mios", "no h meos"],
+    "Kubernetes": ["kuber netease", "koo ber net eez"],
+    "Natália": ["nuh talya", "nah tall ya", "nah tell ya"],
+    "Eurostar": ["your ostar", "euro star"],
+    "U.S.": ["us"]
   },
   "public_voice_references": {
     "jason": "00000000000000000000000000000000",

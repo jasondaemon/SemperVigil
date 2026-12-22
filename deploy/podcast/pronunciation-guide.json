@@ -28,5 +28,13 @@
   "Hussein Saleh": {
     "spoken": "hoo-SAYN SAH-leh",
     "note": "Approximate spoken cue. Keep the researcher's name spelled Hussein Saleh in the script and notes."
+  },
+  "Ivanti": {
+    "spoken": "ee von tee",
+    "source": "https://www.ivanti.com/blog/ivanti-faq"
+  },
+  "ClickDimensions": {
+    "spoken": "Click Dimensions",
+    "note": "Separate the two ordinary English words."
   }
 }
