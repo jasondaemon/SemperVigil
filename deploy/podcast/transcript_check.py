@@ -238,6 +238,8 @@ def transcript_edits(expected, recognized, name_aliases=None, *, proper_names=()
             first -= 1
         edits.append({
             "turns": list(range(bisect_right(ends, first) + 1, bisect_right(ends, last) + 2)),
+            "reference_start": start,
+            "reference_end": end,
             "changed": " ".join(reference[start:end]),
             "expected": " ".join(reference[max(first - 3, 0):min(max(end, first + 1) + 3, len(reference))])[:120],
             "recognized": " ".join(actual[spoken_start:spoken_end])[:80],

@@ -167,6 +167,23 @@ class BoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blocked publication.*Unverified speaking turns: 2, 3"):
             job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 3}, theme)
 
+    def test_audio_repair_selects_the_disputed_sentence_and_reports_pinned_audio(self):
+        expected = ["The setup is ready. Install patch 4690. The review is closed."]
+        heard = ["The setup is ready. Install patch 4960. The review is closed."]
+        dialogue = {"sample_rate": 1000, "turns": [{
+            "speech_units": ["The setup is ready.", "Install patch 4690.", "The review is closed."],
+            "start_sample": 2000, "end_sample": 7200,
+        }]}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        theme = path.with_name("theme.json")
+        options = {"turn_transcripts": [[heard[0]]], "audio_url": "/api/v1/jobs/pinned/artifacts/master/mp3"}
+        repair = job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 1},
+                                    theme, **options)
+        self.assertEqual(repair["sentence_repairs"], {"1": [2]})
+        with self.assertRaisesRegex(ValueError, r"4690.*4960.*/mp3#t=2.00,7.20"):
+            job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
+                               theme, **options)
+
     def test_widespread_transcript_differences_keep_the_approved_script(self):
         expected = ["Our cat looked outside.", "The small bell rang.", "A bright flag moved."]
         dialogue = {"recognized_text": "Our dog looked outside. The small horn rang. A bright kite moved.",

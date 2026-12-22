@@ -222,7 +222,7 @@ def split_headline_signoff(section):
         section["within_turn_pauses"] = [{"after": anchor, "pause_ms": 200}]
 
 
-def render(episode, revision, theme_path, *, repair=None):
+def render(episode, revision, theme_path, *, repair=None, sentence_repairs=None):
     send = audio_api(episode)
     current = reviewed_episode(send, revision)
     if not (current.get("production") and current["production"]["review_decision"] == "pass"):
@@ -288,6 +288,8 @@ def render(episode, revision, theme_path, *, repair=None):
                 section["seed"] = int(sha256(f"{revision}:{attempt}:{index}".encode()).hexdigest()[:8], 16)
         request.update(reuse_job=job, regenerate_turns=turns,
                        idempotency_key=f"cybernews-{episode}-{revision[:20]}-repair-{attempt}-{job[:12]}")
+        if sentence_repairs:
+            request["sentence_repairs"] = sentence_repairs
     elif reuse_job := current["production"].get("audio_reuse_job_id"):
         source = tool(client, "get_job_status", {"job": reuse_job})
         if source["status"] in {"complete", "completed"}:
@@ -354,8 +356,40 @@ def terminal_cutoff_turns(expected, dialogue, transcripts):
     return cutoffs
 
 
+def disputed_sentences(expected, dialogue, edits, whole_turns):
+    from itertools import accumulate
+    from transcript_check import normalize
+
+    groups = {}
+    for edit in edits:
+        if len(edit["turns"]) == 1:
+            groups.setdefault(edit["turns"][0], []).append(edit)
+    repairs = {}
+    remaining = 32
+    for turn, differences in groups.items():
+        if turn in whole_turns:
+            continue
+        units = dialogue["turns"][turn - 1].get("speech_units", [])
+        if len(units) < 2:
+            continue
+        words = [normalize(unit) for unit in units]
+        if [word for sentence in words for word in sentence] != normalize(expected[turn - 1]):
+            continue
+        if any("reference_start" not in edit for edit in differences):
+            continue
+        offsets = [(edit["reference_start"], edit["reference_end"]) for edit in differences]
+        bounds = [0, *accumulate(map(len, words))]
+        selected = [index for index, (start, end) in enumerate(zip(bounds, bounds[1:]), 1)
+                    if any(start <= left <= end if left == right else left < end and right > start
+                           for left, right in offsets)]
+        if 0 < len(selected) < len(units) and len(selected) <= remaining:
+            repairs[str(turn)] = selected
+            remaining -= len(selected)
+    return repairs
+
+
 def audio_recovery(expected, dialogue, validation, production, theme,
-                   turn_transcripts=None, *, listened_turns=()):
+                   turn_transcripts=None, *, listened_turns=(), audio_url=None):
     """Repair audio against the approved script or report the failed verification."""
     from transcript_check import equivalent, normalize, transcript_edits, turn_transcript_edits
 
@@ -435,14 +469,25 @@ def audio_recovery(expected, dialogue, validation, production, theme,
     for turn, cues in malformed_cues.items():
         overrides.setdefault(turn, {}).update(cues)
     if retry_turns and (attempts < 2 or attempts < 3 and overrides):
-        return {"action": "repair", "theme": theme, "turns": retry_turns, "overrides": overrides}
+        whole_turns = (set(retry_turns) if silence or not has_transcript or clip_count and not clipped
+                       else clipped | cutoffs | set(malformed_cues))
+        sentences = disputed_sentences(expected, dialogue, edits, whole_turns)
+        return {"action": "repair", "theme": theme, "turns": retry_turns, "overrides": overrides,
+                "sentence_repairs": sentences}
 
     detail = " ".join(problems) or "Transcript still differs after bounded Anvil repairs."
     if affected:
         detail += " Unverified speaking turns: " + ", ".join(map(str, affected)) + "."
+    if audio_url:
+        first_turn = edits[0]["turns"][0] if edits else (affected[0] if affected else None)
+        audio = audio_url
+        if first_turn and (rate := dialogue.get("sample_rate")):
+            turn = dialogue["turns"][first_turn - 1]
+            audio += f"#t={turn['start_sample'] / rate:.2f},{turn['end_sample'] / rate:.2f}"
+        detail = f"Private Anvil audio {audio}. {detail}"
     if edits:
         edit = edits[0]
-        detail += f" First mismatch: expected {edit['expected']!r}, recognized {edit['recognized']!r}."
+        detail = f"Expected {edit['expected'][:65]!r}, recognized {edit['recognized'][:65]!r}. {detail}"
     raise ValueError(f"Audio verification blocked publication. {detail}")
 
 
@@ -483,10 +528,11 @@ def deliver(job, folder, episode, revision, review):
         if transcripts is not None else ()
     )
     recovery = audio_recovery(expected, dialogue, validation, production, theme, transcripts,
-                              listened_turns=listened_turns)
+                              listened_turns=listened_turns, audio_url=media.get("url"))
     if recovery:
         return render(episode, revision, recovery["theme"],
-                      repair=(job, recovery["turns"], recovery["overrides"], dialogue["turns"]))
+                      repair=(job, recovery["turns"], recovery["overrides"], dialogue["turns"]),
+                      sentence_repairs=recovery["sentence_repairs"])
     if listened_turns:
         turns = ", ".join(map(str, listened_turns))
         verified = f"Editor approved speaking turns {turns} by listening to the pinned audio."
