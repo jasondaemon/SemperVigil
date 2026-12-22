@@ -271,21 +271,26 @@ def retryable_anvil_error(error):
     detail = error.casefold()
     return any(marker in detail for marker in (
         "urlerror", "timeouterror", "connectionreseterror", "connection refused",
-        "temporary failure in name resolution", "http error 502", "http error 503", "http error 504",
+        "temporary failure in name resolution", "http error 408", "http error 429",
+        "http error 502", "http error 503", "http error 504", "transport timeout",
     ))
 
 
 def anvil(*args):
     for delay in (2, 4, 0):
-        result = subprocess.run(
-            ["python3", str(ROOT / "anvil-job.py"), *args],
-            capture_output=True, text=True, timeout=80,
-        )
-        if not result.returncode:
-            return json.loads(result.stdout.splitlines()[-1])
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        error = detail[-1][:450] if detail else "Anvil operation failed"
-        if not delay or not retryable_anvil_error(error):
+        try:
+            result = subprocess.run(
+                ["python3", str(ROOT / "anvil-job.py"), *args],
+                capture_output=True, text=True, timeout=80,
+            )
+        except subprocess.TimeoutExpired:
+            error = "Anvil transport timeout"
+        else:
+            if not result.returncode:
+                return json.loads(result.stdout.splitlines()[-1])
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            error = detail[-1][:450] if detail else "Anvil operation failed"
+        if not delay or error == "Anvil transport timeout" or not retryable_anvil_error(error):
             raise ValueError(error)
         time.sleep(delay)
 

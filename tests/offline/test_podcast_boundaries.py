@@ -184,6 +184,22 @@ class BoundaryTests(unittest.TestCase):
             job.audio_recovery(expected, dialogue, validation, {"audio_repair_attempts": 2},
                                theme, **options)
 
+    def test_mastered_sentence_evidence_resolves_only_nonmaterial_disputes(self):
+        expected = ["The team issued a notice. Install patch 4690."]
+        dialogue = {"turns": [{"speech_units": ["The team issued a notice.", "Install patch 4690."]}],
+                    "turn_verification": {"sentences": {"1": {
+                        "1": "The team issued a notice.", "2": "Install patch 4690.",
+                    }}}}
+        validation = {"raw_clipped_samples": 0, "long_silence_warning": False}
+        theme = path.with_name("theme.json")
+        self.assertIsNone(job.audio_recovery(expected, dialogue, validation, {}, theme,
+                          [["The theme issued a notice. Install patch 4690."]]))
+        self.assertEqual(job.audio_recovery(expected, dialogue, validation, {}, theme,
+                         [["The theme issued a notice. Install patch 4960."]])["sentence_repairs"],
+                         {"1": [2]})
+        self.assertTrue(job.audio_recovery(expected, dialogue, validation, {}, theme,
+                        [["The team issued a notice. Do not install patch 4690."]]))
+
     def test_widespread_transcript_differences_keep_the_approved_script(self):
         expected = ["Our cat looked outside.", "The small bell rang.", "A bright flag moved."]
         dialogue = {"recognized_text": "Our dog looked outside. The small horn rang. A bright kite moved.",

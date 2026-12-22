@@ -317,6 +317,18 @@ def checked_turn_transcripts(dialogue, job, media):
                    or any(not isinstance(value, str) or len(value) > 8000 for value in values)
                    for values in transcripts.values())):
         raise ValueError("The turn verification receipt does not match the rendered audio.")
+    sentences = evidence.get("sentences", {})
+    if not isinstance(sentences, dict) or len(sentences) > len(turns):
+        raise ValueError("Invalid sentence verification receipt.")
+    for turn_index, units in sentences.items():
+        if not turn_index.isascii() or not turn_index.isdecimal() or not 1 <= int(turn_index) <= len(turns):
+            raise ValueError("Invalid sentence verification turn.")
+        count = len(turns[int(turn_index)-1].get("speech_units", []))
+        if not isinstance(units, dict) or len(units) > count or any(
+            not unit.isascii() or not unit.isdecimal() or not 1 <= int(unit) <= count
+            or not isinstance(text, str) or len(text) > 2000 for unit, text in units.items()
+        ):
+            raise ValueError("Invalid sentence verification evidence.")
     return list(transcripts.values())
 
 
@@ -356,10 +368,41 @@ def terminal_cutoff_turns(expected, dialogue, transcripts):
     return cutoffs
 
 
-def disputed_sentences(expected, dialogue, edits, whole_turns):
+def sentence_indexes(expected, units, differences):
     from itertools import accumulate
     from transcript_check import normalize
 
+    words = [normalize(unit) for unit in units]
+    if not words or [word for sentence in words for word in sentence] != normalize(expected):
+        return []
+    if any("reference_start" not in edit for edit in differences):
+        return []
+    offsets = [(edit["reference_start"], edit["reference_end"]) for edit in differences]
+    bounds = [0, *accumulate(map(len, words))]
+    return [index for index, (start, end) in enumerate(zip(bounds, bounds[1:]), 1)
+            if any(start <= left <= end if left == right else left < end and right > start
+                   for left, right in offsets)]
+
+
+def supported_sentence_edit(expected, dialogue, edit, aliases, names):
+    from transcript_check import normalize, recognized_words
+
+    # A disputed number or negation needs more than a single isolated decoder.
+    material = re.compile(r"\d|\b(?:no|not|never|without|cannot)\b|n.t\b")
+    if any(material.search(edit[field]) for field in ("changed", "recognized")):
+        return False
+    turn = edit["turns"][0]
+    units = dialogue["turns"][turn - 1].get("speech_units", [])
+    choices = sentence_indexes(expected[turn - 1], units, [edit])
+    sentences = dialogue.get("turn_verification", {}).get("sentences", {}).get(str(turn), {})
+    return bool(choices) and all(
+        (reference := normalize(units[index-1])) ==
+        recognized_words(reference, sentences.get(str(index), ""), aliases, names)
+        for index in choices
+    )
+
+
+def disputed_sentences(expected, dialogue, edits, whole_turns):
     groups = {}
     for edit in edits:
         if len(edit["turns"]) == 1:
@@ -372,16 +415,7 @@ def disputed_sentences(expected, dialogue, edits, whole_turns):
         units = dialogue["turns"][turn - 1].get("speech_units", [])
         if len(units) < 2:
             continue
-        words = [normalize(unit) for unit in units]
-        if [word for sentence in words for word in sentence] != normalize(expected[turn - 1]):
-            continue
-        if any("reference_start" not in edit for edit in differences):
-            continue
-        offsets = [(edit["reference_start"], edit["reference_end"]) for edit in differences]
-        bounds = [0, *accumulate(map(len, words))]
-        selected = [index for index, (start, end) in enumerate(zip(bounds, bounds[1:]), 1)
-                    if any(start <= left <= end if left == right else left < end and right > start
-                           for left, right in offsets)]
+        selected = sentence_indexes(expected[turn - 1], units, differences)
         if 0 < len(selected) < len(units) and len(selected) <= remaining:
             repairs[str(turn)] = selected
             remaining -= len(selected)
@@ -404,9 +438,11 @@ def audio_recovery(expected, dialogue, validation, production, theme,
              for word in normalize(term)}
             for turn in dialogue["turns"]
         ]
+        aliases = policy.get("name_aliases", {})
         edits = [edit for edit in turn_transcript_edits(
-            expected, turn_transcripts, policy.get("name_aliases", {}), proper_names=names)
-                 if edit["turns"][0] not in listened_turns]
+            expected, turn_transcripts, aliases, proper_names=names)
+                 if edit["turns"][0] not in listened_turns
+                 and not supported_sentence_edit(expected, dialogue, edit, aliases, names[edit["turns"][0]-1])]
         cutoffs = terminal_cutoff_turns(expected, dialogue, turn_transcripts)
     else:
         edits = transcript_edits(expected, recognized) if (
@@ -487,7 +523,8 @@ def audio_recovery(expected, dialogue, validation, production, theme,
         detail = f"Private Anvil audio {audio}. {detail}"
     if edits:
         edit = edits[0]
-        detail = f"Expected {edit['expected'][:65]!r}, recognized {edit['recognized'][:65]!r}. {detail}"
+        detail = (f"Turn {edit['turns'][0]} expected {edit['changed'][:65]!r}, "
+                  f"recognized {edit['recognized'][:65]!r}. {detail}")
     raise ValueError(f"Audio verification blocked publication. {detail}")
 
 
