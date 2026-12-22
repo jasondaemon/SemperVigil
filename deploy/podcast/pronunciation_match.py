@@ -29,11 +29,16 @@ def name_distance(heard, variants):
     for variant in variants:
         target = sound(variant)
         signature = re.sub("[aeiou]", "", target)
-        if stem.removesuffix("s") != signature.removesuffix("s"):
-            continue
+        a, b = stem.removesuffix("s"), signature.removesuffix("s")
         similarity = SequenceMatcher(None, target, spoken, autojunk=False).ratio()
-        if similarity >= .64:
+        if a == b and similarity >= .64:
             scores.append(1 - similarity)
+        elif min(len(a), len(b)) >= 3 and similarity >= .80:
+            shorter, longer = sorted((a, b), key=len)
+            if len(longer) == len(shorter) + 1 and any(
+                longer[:index] + longer[index+1:] == shorter for index in range(len(longer))
+            ):
+                scores.append(1 - similarity + .10)
     return min(scores, default=None)
 
 

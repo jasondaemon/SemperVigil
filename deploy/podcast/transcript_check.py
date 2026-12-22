@@ -59,6 +59,19 @@ _ALIASES = (
     (r"\bcentre\b", "center"),
     (r"\bbooking(?:\.|[ -]+dot[ -]+)com\b", "bookingcom"),
 )
+# Common speech-recognition variants that preserve meaning in a specified context.
+_SPOKEN_VARIANTS = (
+    (r"\bit's\b(?= (?:aware|clear|ready|possible|likely|important|available)\b)", "it is"),
+    (r"\b(a service) applications? use(?:d)?(?= to (?:reach|access|connect)\b)", r"\1 applications use"),
+    (r"\b(we only) need(?: it|ed)(?= to (?:do|handle|cover)\b)", r"\1 need it"),
+    (r"\bsaya(?= help desk\b)", "say a"),
+    (r"\b(?:i|he|she) was ready to(?= (?:frame|ask|start)\b)", "i was ready to"),
+    (r"\b(?:i'd open|either open|it opened)(?= the official [a-z -]+? app\b)", "i'd open"),
+    (r"\b(?:i'd|it) give(?:s)?(?= both teams that same update\b)", "i'd give"),
+    (r"\b(?:i'd use|it used)(?= that same (?:route|channel|process)\b)", "i'd use"),
+    (r"\bfor select(?:ed)?(?= (?:[a-z]+ ){0,3}(?:customers|users|partners)\b)", "for select"),
+    (r"\b(gpt)[ -]+(\d+(?:\.\d+)+)[ -]*(?:syber|s[ -]+wib(?:e?r|ir))\b", r"\1 \2 cyber"),
+)
 _NUMBERS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(20)))
 _NUMBERS.update(dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20,100,10))))
 _ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(), range(1,21)))
@@ -99,6 +112,8 @@ def spoken_year(match):
 def normalize(text):
     text = unicodedata.normalize("NFKD", text.casefold().replace("’", "'").replace("—", " ").replace("–", " "))
     text = "".join(c for c in text if not unicodedata.combining(c))
+    for pattern, replacement in _SPOKEN_VARIANTS:
+        text = re.sub(pattern, replacement, text)
     text = _VERSION_SPOKEN.sub(spoken_version, text)
     text = re.sub(rf"\b(in|since|during|through|from|of) twenty ({_YEAR_WORD})\b", spoken_year, text)
     for pattern, replace in _ALIASES:

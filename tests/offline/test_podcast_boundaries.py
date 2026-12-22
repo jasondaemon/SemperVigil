@@ -215,6 +215,30 @@ class BoundaryTests(unittest.TestCase):
                 self.assertIsNotNone(job.audio_recovery(expected, dialogue, validation,
                                                        {"audio_repair_attempts": 1}, theme, changed))
 
+    def test_spoken_equivalents_do_not_hold_natural_delivery(self):
+        from transcript_check import equivalent
+
+        pairs = [
+            ("A service applications use to reach Microsoft.", "A service application used to reach Microsoft."),
+            ("When we only need it to do one job.", "When we only needed to do one job."),
+            ("It’s aware of the report.", "It is aware of the report."),
+            ("Say a help desk reads incoming mail.", "Saya help desk reads incoming mail."),
+            ("I’d open the official Eurostar app.", "Either open the official Eurostar app."),
+            ("It announced GPT-6.2 Cyber for select customers.", "It announced GPT 6.2S WIBIR for selected customers."),
+        ]
+        for expected, heard in pairs:
+            with self.subTest(heard=heard):
+                self.assertTrue(equivalent(expected, heard))
+        for expected, heard in (
+            ("They announced GPT-6.2 Cyber.", "They announced GPT 6.3S WIBIR."),
+            ("We only need it to do one job.", "We never needed to do one job."),
+            ("A service applications use to reach Microsoft.", "A service application used to reach Google."),
+            ("I investigated the breach.", "He investigated the breach."),
+            ("I’d use that same route.", "It used a different route."),
+        ):
+            with self.subTest(heard=heard):
+                self.assertFalse(equivalent(expected, heard))
+
     def test_mastered_sentence_evidence_resolves_only_nonmaterial_disputes(self):
         expected = ["The team issued a notice. Install patch 4690."]
         dialogue = {"turns": [{"speech_units": ["The team issued a notice.", "Install patch 4690."]}],

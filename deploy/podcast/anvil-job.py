@@ -596,7 +596,7 @@ def deliver(job, folder, episode, revision, review):
         if len(listened_turns) < len(expected):
             verified += " The remaining turns matched an unprompted recognizer."
     else:
-        verified = ("Each speaking turn matched an unprompted recognizer on the pinned audio."
+        verified = ("Unprompted recognition supported the pinned audio after speech normalization."
                     if transcripts else "Transcript matches after formatting normalization.")
     send("/production", "POST", json.dumps({"revision": revision, "anvil_job_id": job,
          "audio_check": verified + " No clipping or long silence."}).encode())
