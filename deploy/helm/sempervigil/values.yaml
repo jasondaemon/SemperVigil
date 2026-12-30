@@ -199,6 +199,8 @@ orchestrator:
   resources: {}
 
 workerFetch:
+  # Only enable after checking ownership on every mounted volume.
+  skipRecursivePermissions: false
   # Optional independent release; empty values inherit the shared image.
   image: {}
   enabled: true

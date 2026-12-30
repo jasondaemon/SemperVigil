@@ -36,3 +36,18 @@ for rollback. A freshly built builder is a separate candidate from a retained
 overlay image; validate publication parity before switching between them.
 
 Forgejo is the source for production images. The public GitHub source mirror does not drive production deployment.
+
+## Fetch worker restarts
+
+The VPN fetch worker saves the pod's original resolver configuration during
+initialization. If Gluetun restarts with its own loopback resolver still in
+place, the startup script restores that copy before starting Gluetun. The copy
+lives only for the lifetime of the pod. Custom VPN images must provide a
+POSIX shell, grep, cat and the Gluetun entrypoint at `/gluetun-entrypoint`.
+The deployment counts a pod as available after 30 seconds of continuous readiness.
+
+Leave `workerFetch.skipRecursivePermissions` at its default of `false` on new
+volumes. For large, initialized volumes, verify that the worker can write to
+each required directory before enabling it. The init container will still
+create directories but skip recursive ownership repair. Set the option back
+to `false` when restoring or replacing volumes.

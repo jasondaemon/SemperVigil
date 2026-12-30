@@ -10,6 +10,7 @@ metadata:
     {{- include "sempervigil.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker-fetch
 spec:
+  minReadySeconds: 30
   replicas: {{ .Values.workerFetch.replicaCount }}
   {{- with .Values.workerFetch.strategy }}
   strategy:
@@ -27,6 +28,10 @@ spec:
         {{- include "sempervigil.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker-fetch
     spec:
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
       serviceAccountName: {{ include "sempervigil.serviceAccountName" . }}
       {{- with .Values.workerFetch.nodeSelector }}
       nodeSelector:
@@ -48,8 +53,11 @@ spec:
             - >-
               set -e;
               umask {{ .Values.env.SV_UMASK | quote }};
-              SV_FIX_SITE_PERMS=1 SV_UID={{ .Values.env.SV_UID | quote }} SV_GID={{ .Values.env.SV_GID | quote }} sh /app/tools/ensure-dirs.sh
+              cp /etc/resolv.conf /pod-dns/resolv.conf;
+              SV_FIX_SITE_PERMS={{ ternary "0" "1" (.Values.workerFetch.skipRecursivePermissions | default false) }} SV_UID={{ .Values.env.SV_UID | quote }} SV_GID={{ .Values.env.SV_GID | quote }} sh /app/tools/ensure-dirs.sh
           volumeMounts:
+            - name: pod-dns
+              mountPath: /pod-dns
             - name: data
               mountPath: /data
             - name: logs
@@ -65,6 +73,16 @@ spec:
               mountPath: /site
       containers:
         - name: sempervigil-vpn
+          command:
+            - sh
+            - -ec
+            - |
+              # Gluetun may have left its own listener as the resolver on restart.
+              if grep -Eq '^nameserver[[:space:]]+127[.]0[.]0[.]1([[:space:]]|$)' /etc/resolv.conf; then
+                test -s /pod-dns/resolv.conf
+                cat /pod-dns/resolv.conf > /etc/resolv.conf
+              fi
+              exec /gluetun-entrypoint
           image: {{ .Values.workerFetch.vpn.image | quote }}
           imagePullPolicy: IfNotPresent
           readinessProbe:
@@ -111,6 +129,9 @@ spec:
               value: {{ . | quote }}
             {{- end }}
           volumeMounts:
+            - name: pod-dns
+              mountPath: /pod-dns
+              readOnly: true
             - name: tun-device
               mountPath: /dev/net/tun
             - name: data
@@ -187,6 +208,8 @@ spec:
           resources:
             {{- toYaml .Values.workerFetch.resources | nindent 12 }}
       volumes:
+        - name: pod-dns
+          emptyDir: {}
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "sempervigil.storageClaimName" (list . .Values.storage.data "data") }}
