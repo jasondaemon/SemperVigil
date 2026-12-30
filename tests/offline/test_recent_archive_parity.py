@@ -20,6 +20,7 @@ def export_case(tmp_path, monkeypatch, request):
     monkeypatch.setenv("SV_REGULATORY_FEED_START_DAY", "2026-09-08")
     monkeypatch.setattr(article_hosted_jobs, "regulatory_rows", lambda *a, **kw: [])
     monkeypatch.setattr(article_metadata_publication_read, "published_tags", lambda *a: None)
+    monkeypatch.setattr("sempervigil.content_topics.saved_topics", lambda *a: None)
     day = "2026-09-08"
     root = tmp_path / "shared" / "feed"
     source = tmp_path / "source"
@@ -92,6 +93,10 @@ def test_failed_recent_write_keeps_last_complete_public_json(export_case, monkey
     refresh()
     previous = path.read_bytes()
     stats[0]["article_updated_at"] = day + "T14:00:00Z"
+    # A timestamp alone leaves identical JSON, which the writer correctly skips.
+    build_day = worker._build_feed_day_payload
+    monkeypatch.setattr(worker, "_build_feed_day_payload",
+                        lambda *a, **kw: {**build_day(*a, **kw), "changed": True})
     original = Path.write_text
 
     def fail_day_write(self, data, *args, **kwargs):

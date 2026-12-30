@@ -205,10 +205,7 @@ def test_builder_passes_its_application_interpreter_without_running_hugo(monkeyp
     monkeypatch.setenv("SV_EVENT_FOLLOWUP_BUILD", followup)
     def popen(cmd, **kwargs):
         assert cmd == ["/bin/sh", "/app/tools/hugo-build.sh"]
-        if "1" in (flag, followup):
-            assert kwargs["env"]["SV_EVENT_ACTIVATION_PYTHON"] == builder.sys.executable
-        else:
-            assert kwargs["env"] is None
+        assert kwargs["env"]["SV_EVENT_ACTIVATION_PYTHON"] == builder.sys.executable
         raise RuntimeError("test-before-spawn")
     monkeypatch.setattr(builder.subprocess, "Popen", popen)
     with pytest.raises(RuntimeError, match="test-before-spawn"):

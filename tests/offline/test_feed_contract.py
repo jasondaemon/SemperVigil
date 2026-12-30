@@ -17,6 +17,7 @@ def evidence(monkeypatch):
     monkeypatch.setenv("SV_REGULATORY_FEED_START_DAY", "2026-09-18")
     monkeypatch.setattr(article_hosted_jobs, "regulatory_rows", lambda *a, **kw: [])
     monkeypatch.setattr(article_metadata_publication_read, "published_tags", lambda *a: None)
+    monkeypatch.setattr("sempervigil.content_topics.saved_topics", lambda *a: None)
     products = [{"vendor": "Acme", "product": "Widget"}]
     monkeypatch.setattr(worker, "list_products_for_article", lambda *a: products)
     monkeypatch.setattr(worker, "get_article_threat_actors", lambda *a: [])
